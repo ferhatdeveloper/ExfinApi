@@ -237,6 +237,76 @@ public static class MerkezTenantClient
         }
     }
 
+    /// <summary>Host API_KEY merkeze yazar. Değer loglanmaz.</summary>
+    public static (bool Ok, string Detail) UpsertApiKey(string firmCode, string apiKey)
+    {
+        var code = NormalizeMerkezCode(firmCode);
+        var key = (apiKey ?? "").Trim();
+        if (code.Length < 2) return (false, "Firma kodu gecersiz.");
+        if (key.Length < 16) return (false, "API_KEY cok kisa.");
+        return CallApiKeyRpc("upsert_exfin_api_key", new Dictionary<string, object?>
+        {
+            ["p_code"] = code,
+            ["p_api_key"] = key,
+            ["p_register_token"] = DefaultRegisterToken,
+        }, expectKey: false);
+    }
+
+    /// <summary>Merkezdeki host API_KEY. Yoksa null. Değer loglanmaz.</summary>
+    public static string? TryFetchApiKey(string firmCode)
+    {
+        var code = NormalizeMerkezCode(firmCode);
+        if (code.Length < 2) return null;
+        var (ok, detail) = CallApiKeyRpc("get_exfin_api_key", new Dictionary<string, object?>
+        {
+            ["p_code"] = code,
+            ["p_register_token"] = DefaultRegisterToken,
+        }, expectKey: true);
+        return ok && detail.Length >= 16 ? detail : null;
+    }
+
+    private static (bool Ok, string Detail) CallApiKeyRpc(
+        string rpc,
+        Dictionary<string, object?> body,
+        bool expectKey)
+    {
+        try
+        {
+            using var http = CreateHttp(TimeSpan.FromSeconds(20));
+            var url = $"{DefaultRestBase}/rpc/{rpc}";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            using var res = http.Send(req);
+            var text = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (!res.IsSuccessStatusCode)
+                return (false, $"HTTP {(int)res.StatusCode}");
+
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.String)
+            {
+                using var inner = JsonDocument.Parse(root.GetString() ?? "{}");
+                root = inner.RootElement.Clone();
+            }
+            var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            if (!ok)
+            {
+                var err = root.TryGetProperty("error", out var e) ? e.GetString() : "rpc_error";
+                return (false, err ?? "rpc_error");
+            }
+            if (!expectKey) return (true, "ok");
+            var has = root.TryGetProperty("has_key", out var h) && h.ValueKind == JsonValueKind.True;
+            var key = root.TryGetProperty("api_key", out var k) ? (k.GetString() ?? "").Trim() : "";
+            if (!has || key.Length < 16) return (false, "missing");
+            return (true, key);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
     private static MerkezRegisterResult Fail(string error, string message) => new()
     {
         Ok = false,

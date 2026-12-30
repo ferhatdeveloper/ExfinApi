@@ -278,6 +278,14 @@ public sealed class MainForm : Form
                 ApplyFirmIdentityLock(fromMerkez: profile.MerkezSynced);
         }
 
+        if (string.IsNullOrWhiteSpace(CurrentApiKey()))
+        {
+            var firmCodeForKey = FirmRegistry.NormalizeFirmCode(_firmCode.Text);
+            var merkezKey = firmCodeForKey.Length >= 2 ? MerkezTenantClient.TryFetchApiKey(firmCodeForKey) : null;
+            if (!string.IsNullOrWhiteSpace(merkezKey))
+                SetApiKeyBoxes(merkezKey);
+        }
+
         // Yerel .env doluysa goster; bos ise Merkez doldurabilir. Kullanici yine duzenler.
         _logoUser.PlaceholderText = $"bos = {DefaultLoginCredentials.LogoUsername}";
         _logoPass.PlaceholderText = "bos = varsayilan auth";
@@ -553,6 +561,13 @@ public sealed class MainForm : Form
             if (locked || FirmRegistry.IsSetupCompleted())
                 ApplyFirmIdentityLock(fromMerkez: true);
 
+            if (string.IsNullOrWhiteSpace(CurrentApiKey()))
+            {
+                var merkezKey = MerkezTenantClient.TryFetchApiKey(firmCode);
+                if (!string.IsNullOrWhiteSpace(merkezKey))
+                    SetApiKeyBoxes(merkezKey);
+            }
+
             _lanlyHint.Text = string.IsNullOrWhiteSpace(_publicApiUrl.Text)
                 ? "Public API URL merkezden bekleniyor."
                 : $"BI / Server Code baglantisi: {_publicApiUrl.Text}";
@@ -592,6 +607,21 @@ public sealed class MainForm : Form
     {
         var t = (s ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
         return t.Length <= max ? t : t[..max] + "...";
+    }
+
+    /// <summary>Host API_KEY merkeze yazar. Anahtar UI/log'a dusmez.</summary>
+    private void TryUpsertMerkezApiKey(string firmCode, string apiKey)
+    {
+        try
+        {
+            var (ok, detail) = MerkezTenantClient.UpsertApiKey(firmCode, apiKey);
+            if (!ok)
+                _status.Text = "Merkez API_KEY yazilamadi: " + TruncUi(detail, 80);
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Merkez API_KEY: " + TruncUi(ex.Message, 80);
+        }
     }
 
     /// <summary>Logo servis hesabini merkeze yazar. Sifre UI/log'a dusmez.</summary>
@@ -1452,8 +1482,8 @@ public sealed class MainForm : Form
         g.Controls.Add(btnCopy);
 
         var hint = UiTheme.CreateSectionHint(
-            "Olustur: yeni anahtar. Kaydet: .env + data\\host_api_key.json.\n" +
-            "SERVIQ ayni anahtari CRM personel kaydina yazar ve host islemlerinde kullanir.",
+            "Olustur: yeni anahtar. Kaydet: .env + data\\host_api_key.json + merkez.\n" +
+            "SERVIQ ayni anahtari merkezden okuyup host islemlerinde kullanir.",
             490);
         hint.Location = new Point(16, 72);
         hint.Size = new Size(490, 60);
@@ -2164,6 +2194,7 @@ public sealed class MainForm : Form
                 if (!string.IsNullOrWhiteSpace(rpc.DisplayName))
                     firmName = rpc.DisplayName;
                 TryUpsertMerkezLogoSecrets(firmCode, logoUsername, logoPassword, firmNo, period);
+                TryUpsertMerkezApiKey(firmCode, apiKey);
             }
             else if (rpc.Error is "rpc_missing" or "permission" or "network"
                      || (rpc.Error?.StartsWith("http_") ?? false))
@@ -2191,6 +2222,7 @@ public sealed class MainForm : Form
                         ? $"Merkez (bridge): yeni kayit ({firmCode.ToLowerInvariant()})"
                         : $"Merkez (bridge): guncellendi / kilitli ({firmCode})";
                     TryUpsertMerkezLogoSecrets(firmCode, logoUsername, logoPassword, firmNo, period);
+                    TryUpsertMerkezApiKey(firmCode, apiKey);
                 }
                 else if (bridge.Locked)
                 {
@@ -2217,6 +2249,7 @@ public sealed class MainForm : Form
                     if (!sameIdentity) return;
                     merkezSynced = true;
                     merkezMsg = "Merkez: kilitli (mevcut kayit)";
+                    TryUpsertMerkezApiKey(firmCode, apiKey);
                 }
                 else
                 {
@@ -2271,6 +2304,8 @@ public sealed class MainForm : Form
             Directory.CreateDirectory(Path.Combine(installDir, "data"));
             Directory.CreateDirectory(Path.Combine(installDir, "logs"));
             HostApiKeyStore.Save(apiKey);
+            if (!string.IsNullOrWhiteSpace(firmCode) && apiKey.Length >= 16)
+                TryUpsertMerkezApiKey(firmCode, apiKey);
 
             var profile = new FirmProfile
             {
