@@ -134,6 +134,8 @@ _WTS_STATES = {
 _WTS_USER_NAME = 5
 _WTS_WINSTATION_NAME = 6
 _WTS_DOMAIN_NAME = 7
+_WTS_CLIENT_NAME = 10
+_WTS_CLIENT_ADDRESS = 14
 
 
 class HostAdminError(Exception):
@@ -580,6 +582,8 @@ def _wts_list_sessions() -> Optional[list[dict[str, Any]]]:
             user = _wts_query_str(wtsapi, sid, _WTS_USER_NAME)
             domain = _wts_query_str(wtsapi, sid, _WTS_DOMAIN_NAME)
             winsta = _wts_query_str(wtsapi, sid, _WTS_WINSTATION_NAME) or station
+            client_name = _wts_query_str(wtsapi, sid, _WTS_CLIENT_NAME)
+            client_address = _wts_client_address(wtsapi, sid)
             display_user = user
             if user and domain:
                 display_user = f"{domain}\\{user}"
@@ -591,6 +595,8 @@ def _wts_list_sessions() -> Optional[list[dict[str, Any]]]:
                     "domain": domain,
                     "account": display_user,
                     "session_name": winsta,
+                    "client_name": client_name,
+                    "client_address": client_address,
                     "state": _WTS_STATES.get(state_n, str(state_n)),
                     "state_code": state_n,
                     "protected": protected,
@@ -605,6 +611,40 @@ def _wts_list_sessions() -> Optional[list[dict[str, Any]]]:
             pass
     rows.sort(key=lambda r: int(r.get("session_id") or 0))
     return rows
+
+
+def _wts_client_address(wtsapi: Any, session_id: int) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    buf = ctypes.c_void_p()
+    nbytes = wintypes.DWORD(0)
+    wtsapi.WTSQuerySessionInformationW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    wtsapi.WTSQuerySessionInformationW.restype = wintypes.BOOL
+    ok = wtsapi.WTSQuerySessionInformationW(
+        None, int(session_id), _WTS_CLIENT_ADDRESS, ctypes.byref(buf), ctypes.byref(nbytes)
+    )
+    if not ok or not buf.value:
+        return ""
+    try:
+        raw = ctypes.string_at(buf.value, min(int(nbytes.value or 0), 24))
+    finally:
+        try:
+            wtsapi.WTSFreeMemory(buf)
+        except Exception:
+            pass
+    if len(raw) < 6:
+        return ""
+    family = int.from_bytes(raw[0:4], "little")
+    if family == 2:
+        return ".".join(str(b) for b in raw[2:6])
+    return ""
 
 
 def _wts_query_str(wtsapi: Any, session_id: int, info_class: int) -> str:
@@ -698,6 +738,8 @@ def _query_user_sessions() -> list[dict[str, Any]]:
                 "domain": "",
                 "account": username,
                 "session_name": session_name,
+                "client_name": "",
+                "client_address": "",
                 "state": state or "Unknown",
                 "state_code": -1,
                 "protected": sid == 0,

@@ -203,6 +203,28 @@ class BrowserRdpBody(BaseModel):
     mode: str = Field("desktop", description="desktop veya remoteapp")
     alias: str = Field("", max_length=64)
     password: Optional[str] = Field(None, max_length=256)
+    device_id: str = Field("", max_length=80)
+    device_name: str = Field("", max_length=120)
+    client_name: str = Field("", max_length=120)
+    platform: str = Field("", max_length=40)
+
+
+class RdpGuardDeviceBody(BaseModel):
+    device_id: str = Field("", max_length=80)
+    device_name: str = Field("", max_length=120)
+    client_name: str = Field("", max_length=120)
+    platform: str = Field("", max_length=40)
+    username: str = Field("", max_length=64)
+
+
+class RdpGuardEnableBody(BaseModel):
+    enabled: bool
+    confirm: bool = False
+
+
+class RdpGuardApproveBody(BaseModel):
+    code: str = Field("", max_length=12)
+    confirm: bool = False
 
 
 def _server_identity(actor: Optional[str] = None) -> dict[str, Any]:
@@ -977,6 +999,25 @@ async def post_browser_rdp_session(
             if match is None:
                 raise HostAdminError(f"RemoteApp bulunamadı: {alias}", status_code=404)
             remoteapp_name = str(match.get("name") or alias)
+        from app.clients.rdp_guard import register_device
+
+        access = register_device(
+            device_id=body.device_id,
+            device_name=body.device_name,
+            client_name=body.client_name or body.device_name,
+            platform=body.platform,
+            username=username,
+            source="app",
+        )
+        if not access.get("allowed"):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": "RDP için cihaz onayı gerekli. Telefondan veya sunucudan onaylayın.",
+                    "code": "rdp_guard_required",
+                    "request": access.get("request"),
+                },
+            )
         password = (body.password or "").strip()
         from app.clients.windows_passwords import load_windows_password, save_windows_password
 
@@ -1135,3 +1176,129 @@ async def post_print_job_ack(
     except HostAdminError as e:
         _raise_host(e)
         raise
+
+
+def _guard_error(exc: ValueError) -> None:
+    raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/rdp/guard")
+async def get_rdp_guard(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    from app.clients.rdp_guard import snapshot
+
+    return _with_server(snapshot(), identity)
+
+
+@router.post("/rdp/guard/enable")
+async def post_rdp_guard_enable(
+    body: RdpGuardEnableBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="RDP korumasını değiştirmek için confirm=true gerekli.")
+    from app.clients.rdp_guard import set_enabled
+
+    logger.warning("host_admin rdp guard enabled=%s actor=%s", body.enabled, identity.get("sub"))
+    return _with_server(set_enabled(body.enabled), identity)
+
+
+@router.post("/rdp/guard/register")
+async def post_rdp_guard_register(
+    body: RdpGuardDeviceBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    from app.clients.rdp_guard import register_device
+
+    result = register_device(
+        device_id=body.device_id,
+        device_name=body.device_name,
+        client_name=body.client_name or body.device_name,
+        platform=body.platform,
+        username=body.username,
+        source="app",
+    )
+    return _with_server(result, identity)
+
+
+@router.get("/rdp/guard/requests/{request_id}")
+async def get_rdp_guard_request(
+    request_id: str = Path(..., min_length=4, max_length=64),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    from app.clients.rdp_guard import request_status
+
+    return _with_server(request_status(request_id), identity)
+
+
+@router.post("/rdp/guard/requests/{request_id}/approve")
+async def post_rdp_guard_approve(
+    body: RdpGuardApproveBody,
+    request_id: str = Path(..., min_length=4, max_length=64),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Onay için confirm=true gerekli.")
+    from app.clients.rdp_guard import approve_request
+
+    try:
+        result = approve_request(request_id, code=body.code)
+    except ValueError as exc:
+        _guard_error(exc)
+        raise
+    logger.warning("host_admin rdp guard approve id=%s actor=%s", request_id, identity.get("sub"))
+    return _with_server(result, identity)
+
+
+@router.post("/rdp/guard/requests/{request_id}/deny")
+async def post_rdp_guard_deny(
+    body: ConfirmBody,
+    request_id: str = Path(..., min_length=4, max_length=64),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "RDP talebini reddetme")
+    from app.clients.rdp_guard import deny_request
+
+    try:
+        result = deny_request(request_id)
+    except ValueError as exc:
+        _guard_error(exc)
+        raise
+    logger.warning("host_admin rdp guard deny id=%s actor=%s", request_id, identity.get("sub"))
+    return _with_server(result, identity)
+
+
+@router.post("/rdp/guard/approve-code")
+async def post_rdp_guard_approve_code(
+    body: RdpGuardApproveBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Kod onayı için confirm=true gerekli.")
+    from app.clients.rdp_guard import approve_by_code
+
+    try:
+        result = approve_by_code(body.code)
+    except ValueError as exc:
+        _guard_error(exc)
+        raise
+    logger.warning("host_admin rdp guard approve-code actor=%s", identity.get("sub"))
+    return _with_server(result, identity)
+
+
+@router.delete("/rdp/guard/devices/{device_id}")
+async def delete_rdp_guard_device(
+    device_id: str = Path(..., min_length=1, max_length=80),
+    confirm: bool = Query(False),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not confirm:
+        raise HTTPException(status_code=400, detail="Cihazı listeden çıkarmak için confirm=true gerekli.")
+    from app.clients.rdp_guard import remove_device
+
+    try:
+        result = remove_device(device_id)
+    except ValueError as exc:
+        _guard_error(exc)
+        raise
+    logger.warning("host_admin rdp guard remove device actor=%s", identity.get("sub"))
+    return _with_server(result, identity)

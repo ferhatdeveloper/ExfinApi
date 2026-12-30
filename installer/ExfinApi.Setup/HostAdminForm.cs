@@ -55,19 +55,20 @@ public sealed partial class HostAdminForm : Form
         _initialTab = initialTab;
         _auth = HostAdminClient.ResolveLocalAuth();
         Text = "EXFIN API — Sunucu yonetimi";
-        Size = new Size(980, 780);
-        MinimumSize = new Size(900, 680);
+        Size = new Size(1080, 760);
+        MinimumSize = new Size(960, 680);
         StartPosition = FormStartPosition.CenterParent;
         UiTheme.ApplyForm(this);
 
         var header = UiTheme.CreateHeader(
             "Windows sunucu yonetimi",
-            "Oturum, servis, programlar, eklentiler ve yedekleme. Admin kimligi zorunlu.",
+            "Oturum, RDP koruma, servis, program ve yedek. Admin kimligi zorunlu.",
             ClientSize.Width);
 
         _tabs.Dock = DockStyle.Fill;
         UiTheme.StyleTab(_tabs);
         _tabs.TabPages.Add(BuildSessionTab());
+        _tabs.TabPages.Add(BuildGuardTab());
         _tabs.TabPages.Add(BuildServiceTab());
         _tabs.TabPages.Add(BuildPerfTab());
         _tabs.TabPages.Add(BuildProgramTab());
@@ -83,15 +84,18 @@ public sealed partial class HostAdminForm : Form
                 await RefreshBackupAsync().ConfigureAwait(true);
             if (_tabs.SelectedTab?.Text == "Lisans")
                 await RefreshLicenseAsync().ConfigureAwait(true);
+            if (_tabs.SelectedTab?.Text == "RDP koruma")
+                await RefreshGuardAsync().ConfigureAwait(true);
         };
 
         var footer = UiTheme.CreateFooter(64);
-        _status.Location = new Point(20, 18);
-        _status.Size = new Size(620, 32);
+        _status.Dock = DockStyle.Fill;
+        _status.Padding = new Padding(16, 18, 8, 0);
         UiTheme.StyleLabel(_status, muted: true);
-        var btnClose = new Button { Text = "Kapat", Width = 90, Location = new Point(850, 14) };
+        var btnClose = new Button { Text = "Kapat", Width = 90, Dock = DockStyle.Right };
         UiTheme.StyleSecondaryButton(btnClose);
         btnClose.Click += (_, _) => Close();
+        footer.Padding = new Padding(8, 12, 12, 12);
         footer.Controls.Add(_status);
         footer.Controls.Add(btnClose);
 
@@ -126,35 +130,44 @@ public sealed partial class HostAdminForm : Form
         var page = new TabPage("Oturumlar");
         UiTheme.StyleTabPage(page);
         var hint = UiTheme.CreateSectionHint(
-            "Task Manager benzeri: bagli Windows kullanicilari. Oturum 0 (servisler) korunur. Kes = RDP baglantisini kopar; Kapat = sign out.",
-            900);
-        hint.Location = new Point(12, 8);
-        hint.Size = new Size(920, 36);
+            "Bagli kullanicilar, istemci adi ve adres. Oturum 0 korunur. RDP koruma aciksa onaysiz istemci kesilir.",
+            980);
+        hint.Dock = DockStyle.Top;
+        hint.Height = 36;
 
-        _sessions.Location = new Point(12, 48);
-        _sessions.Size = new Size(920, 430);
+        _sessions.Dock = DockStyle.Fill;
         _sessions.View = View.Details;
         _sessions.FullRowSelect = true;
         _sessions.GridLines = true;
         _sessions.HideSelection = false;
-        _sessions.Columns.Add("ID", 50);
-        _sessions.Columns.Add("Kullanici", 220);
-        _sessions.Columns.Add("Oturum", 160);
-        _sessions.Columns.Add("Durum", 110);
-        _sessions.Columns.Add("Koruma", 90);
+        _sessions.Columns.Add("ID", 48);
+        _sessions.Columns.Add("Kullanici", 180);
+        _sessions.Columns.Add("Oturum", 120);
+        _sessions.Columns.Add("Cihaz", 150);
+        _sessions.Columns.Add("Adres", 120);
+        _sessions.Columns.Add("Durum", 90);
+        _sessions.Columns.Add("Koruma", 70);
 
-        var btnRefresh = MakeBtn("Yenile", 12, 490, 100);
+        var bar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 48,
+            Padding = new Padding(8, 6, 8, 6),
+            WrapContents = false,
+        };
+        var btnRefresh = MakeBtn("Yenile", 0, 0, 100);
         btnRefresh.Click += async (_, _) => await RefreshSessionsAsync().ConfigureAwait(true);
-        var btnKick = MakeBtn("Baglantiyi kes", 120, 490, 130);
+        var btnKick = MakeBtn("Baglantiyi kes", 0, 0, 130);
         btnKick.Click += async (_, _) => await SessionActionAsync("disconnect").ConfigureAwait(true);
-        var btnLogoff = MakeBtn("Oturumu kapat", 258, 490, 130);
+        var btnLogoff = MakeBtn("Oturumu kapat", 0, 0, 130);
         btnLogoff.Click += async (_, _) => await SessionActionAsync("logoff").ConfigureAwait(true);
+        bar.Controls.Add(btnRefresh);
+        bar.Controls.Add(btnKick);
+        bar.Controls.Add(btnLogoff);
 
-        page.Controls.Add(hint);
         page.Controls.Add(_sessions);
-        page.Controls.Add(btnRefresh);
-        page.Controls.Add(btnKick);
-        page.Controls.Add(btnLogoff);
+        page.Controls.Add(bar);
+        page.Controls.Add(hint);
         return page;
     }
 
@@ -175,7 +188,8 @@ public sealed partial class HostAdminForm : Form
         _svcFilter.TextChanged += (_, _) => BindServices();
 
         _services.Location = new Point(12, 84);
-        _services.Size = new Size(920, 394);
+        _services.Size = new Size(1000, 394);
+        _services.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _services.View = View.Details;
         _services.FullRowSelect = true;
         _services.GridLines = true;
@@ -263,7 +277,8 @@ public sealed partial class HostAdminForm : Form
         _progFilter.TextChanged += (_, _) => BindPrograms();
 
         _programs.Location = new Point(12, 72);
-        _programs.Size = new Size(920, 406);
+        _programs.Size = new Size(1000, 406);
+        _programs.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _programs.View = View.Details;
         _programs.FullRowSelect = true;
         _programs.GridLines = true;
@@ -488,11 +503,15 @@ public sealed partial class HostAdminForm : Form
             if (string.IsNullOrWhiteSpace(user) && el.TryGetProperty("username", out var un))
                 user = un.GetString() ?? "";
             var name = el.TryGetProperty("session_name", out var sn) ? sn.GetString() ?? "" : "";
+            var client = el.TryGetProperty("client_name", out var cn) ? cn.GetString() ?? "" : "";
+            var address = el.TryGetProperty("client_address", out var ca) ? ca.GetString() ?? "" : "";
             var state = el.TryGetProperty("state", out var st) ? st.GetString() ?? "" : "";
             var prot = el.TryGetProperty("protected", out var pr) && pr.ValueKind == JsonValueKind.True;
             var item = new ListViewItem(id.ToString());
             item.SubItems.Add(user);
             item.SubItems.Add(name);
+            item.SubItems.Add(client);
+            item.SubItems.Add(address);
             item.SubItems.Add(state);
             item.SubItems.Add(prot ? "evet" : "");
             item.Tag = prot;

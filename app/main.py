@@ -203,10 +203,25 @@ async def lifespan(app: FastAPI):
             except asyncio.TimeoutError:
                 pass
 
+    async def _rdp_guard_loop() -> None:
+        while not stop_bg.is_set():
+            try:
+                from app.clients.rdp_guard import enforce_sessions
+
+                await asyncio.to_thread(enforce_sessions)
+            except Exception as e:
+                logger.debug("rdp guard tick failed: %s", e)
+            try:
+                await asyncio.wait_for(stop_bg.wait(), timeout=3)
+                break
+            except asyncio.TimeoutError:
+                pass
+
     recycle_task = asyncio.create_task(_object_recycle_loop())
     github_task = asyncio.create_task(_github_sync_loop())
     lanly_task = asyncio.create_task(_lanly_publish_loop())
     backup_task = asyncio.create_task(_backup_loop())
+    rdp_guard_task = asyncio.create_task(_rdp_guard_loop())
     try:
         from app.clients.windows_print import start_print_watcher
 
@@ -225,6 +240,7 @@ async def lifespan(app: FastAPI):
     github_task.cancel()
     lanly_task.cancel()
     backup_task.cancel()
+    rdp_guard_task.cancel()
     await poller.stop()
     await logo.stop()
     logger.info("exfin-api stopped")

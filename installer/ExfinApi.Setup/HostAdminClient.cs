@@ -144,6 +144,9 @@ public static class HostAdminClient
             {
                 if (d.ValueKind == JsonValueKind.String)
                     return d.GetString() ?? body;
+                if (d.ValueKind == JsonValueKind.Object && d.TryGetProperty("message", out var msg)
+                    && msg.ValueKind == JsonValueKind.String)
+                    return msg.GetString() ?? d.GetRawText();
                 return d.GetRawText();
             }
         }
