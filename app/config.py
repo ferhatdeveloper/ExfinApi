@@ -454,4 +454,11 @@ def get_settings() -> Settings:
             flat[key] = val
     # Init kwargs pydantic-settings'te env'den ÖNCE gelir; bu yüzden
     # yalnızca dolu yaml alanları geçirilir — .env gerçek sırları taşır.
-    return Settings(**flat) if flat else Settings()
+    settings = Settings(**flat) if flat else Settings()
+    if not (settings.api_key or "").strip():
+        from app.clients.host_api_key import load_host_api_key
+
+        file_key = load_host_api_key()
+        if file_key:
+            settings = settings.model_copy(update={"api_key": file_key})
+    return settings

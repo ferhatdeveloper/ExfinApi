@@ -29,7 +29,7 @@ RetailEX DeskApp / Portable modeline benzer **hafif** Windows kurulum:
 1. **Firma** — Firma adı / kod → RetailEX merkez. Lisans / max kullanıcı ve **Logo kullanıcı, şifre, firma, dönem** merkezden okunur (şifre yalnızca kayıt anahtarlı `POST /api/merkez/tenant-logo-secrets`). Alanlar dolduktan sonra yerelde düzenlenip Kaydet ile yazılabilir.
 2. **Entegrasyonlar** — Birden fazla MSSQL dataset (ör. LOGO2026 @ `127.0.0.1` + LOGO2025 @ `192.168.1.10`). Ekle / Düzenle / Sil / Test / Varsayılan. Her satır `firm_connections.json` + login’de ayrı seçenek.
 3. **Object DLL** — Okuma: MSSQL. Opsiyonel “Yazma: Object”, “Object ile okuma (önerilmez)”, idle policy / max concurrent (`WRITE_ENABLED`, `READ_VIA_OBJECT`; MSSQL DML açılmaz).
-4. **API & servis** — Port, Logo firma no / dönem, LocalSystem Windows Service, AUTH_REQUIRED, **Firewall TCP (varsayılan seçili)**.
+4. **API & servis** — Port, Logo firma no / dönem, **API_KEY oluştur / kaydet**, LocalSystem Windows Service, AUTH_REQUIRED, **Firewall TCP (varsayılan seçili)**.
 5. **Redis / RQ / Deploy** — Opsiyonel `REDIS_URL`, `RABBITMQ_URL` (+ `ExfinApiWorker`), Dokploy webhook (`DOKPLOY_WEBHOOK_URL`).
 6. **Sunucu** — Windows host: oturumlar, sign-out, servis restart, sunucu yeniden başlatma, yerel şifre, kurulu programlar, performans. Admin JWT / API_KEY. Login ekranında **Sunucu** aynı paneli açar.
 

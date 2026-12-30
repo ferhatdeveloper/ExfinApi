@@ -107,6 +107,7 @@ hidden = [
     'app.clients.github_queries_sync',
     'app.clients.windows_host',
     'app.clients.windows_inventory',
+    'app.clients.host_api_key',
     'app.clients.windows_app_scan',
     'app.clients.windows_remoteapp',
     'app.clients.windows_user_files',

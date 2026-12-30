@@ -52,6 +52,9 @@ public sealed class MainForm : Form
     private readonly TextBox _exePath = new();
     private readonly TextBox _progId = new();
     private readonly TextBox _apiPort = new();
+    private readonly TextBox _apiKey = new();
+    private readonly TextBox _apiKeyHost = new();
+    private bool _syncingApiKey;
     private readonly TextBox _firm = new();
     private readonly TextBox _period = new();
     private readonly CheckBox _installSvc = new();
@@ -336,6 +339,9 @@ public sealed class MainForm : Form
         SetIf(_mssqlPass, "MSSQL_PASSWORD");
         SetIf(_driver, "MSSQL_DRIVER");
         SetIf(_apiPort, "API_PORT");
+        var envKey = TryReadEnvValue("API_KEY") ?? HostApiKeyStore.Load();
+        if (!string.IsNullOrWhiteSpace(envKey))
+            SetApiKeyBoxes(envKey);
         SetIf(_firm, "DEFAULT_FIRM_NO");
         SetIf(_period, "DEFAULT_PERIOD");
         SetIf(_logoUser, "LOGO_REST_USERNAME");
@@ -1185,9 +1191,12 @@ public sealed class MainForm : Form
         y = AddField(ports, "Donem", _period, y);
         panel.Controls.Add(ports);
 
+        var keyGroup = BuildApiKeyGroup(_apiKey, 8, 180);
+        panel.Controls.Add(keyGroup);
+
         // Cloudflare Tunnel — ayrı grup (opt-in; web'de yok, yalnızca Setup)
         var cf = UiTheme.CreateGroup("Cloudflare Tunnel (Public IP yok)");
-        cf.Location = new Point(8, 180);
+        cf.Location = new Point(8, 340);
         cf.Size = new Size(700, 148);
         cf.BackColor = UiTheme.AccentSoft;
 
@@ -1218,7 +1227,7 @@ public sealed class MainForm : Form
         panel.Controls.Add(cf);
 
         var svc = UiTheme.CreateGroup("Servis ve erisim");
-        svc.Location = new Point(8, 340);
+        svc.Location = new Point(8, 500);
         svc.Size = new Size(700, 140);
 
         _installSvc.Text = "Windows Service kur (EXFIN API / LocalSystem)";
@@ -1348,7 +1357,7 @@ public sealed class MainForm : Form
         var hint = UiTheme.CreateSectionHint(
             "Oturum listesi, kullanici atma / sign-out, servis restart,\n" +
             "sunucu yeniden baslatma, yerel sifre, programlar ve performans.\n" +
-            "API servisi ayakta olmali. Admin JWT (Logo ADMIN) veya .env API_KEY gerekir.\n" +
+            "API servisi ayakta olmali. Admin JWT (Logo ADMIN) veya API_KEY gerekir.\n" +
             "AUTH_REQUIRED kapali olsa bile bu uclar kimlik ister. Oturum 0 korunur.",
             660);
         hint.Location = new Point(16, 32);
@@ -1378,8 +1387,97 @@ public sealed class MainForm : Form
         g.Controls.Add(btnOpen);
         g.Controls.Add(note);
         panel.Controls.Add(g);
+        panel.Controls.Add(BuildApiKeyGroup(_apiKeyHost, 8, 300));
         page.Controls.Add(panel);
         return page;
+    }
+
+    private GroupBox BuildApiKeyGroup(TextBox box, int x, int y)
+    {
+        var g = UiTheme.CreateGroup("API_KEY — SERVIQ / host yonetimi");
+        g.Location = new Point(x, y);
+        g.Size = new Size(700, 148);
+
+        _apiKey.UseSystemPasswordChar = true;
+        _apiKeyHost.UseSystemPasswordChar = true;
+        AddField(g, "API_KEY", box, 28, password: true, labelWidth: 90, fieldWidth: 400);
+
+        var btnNew = new Button { Text = "Olustur", Width = 90, Location = new Point(520, 26) };
+        UiTheme.StyleSecondaryButton(btnNew);
+        btnNew.Click += (_, _) =>
+        {
+            var key = NewApiKey();
+            SetApiKeyBoxes(key);
+        };
+        g.Controls.Add(btnNew);
+
+        var btnCopy = new Button { Text = "Kopyala", Width = 90, Location = new Point(520, 64) };
+        UiTheme.StyleSecondaryButton(btnCopy);
+        btnCopy.Click += (_, _) =>
+        {
+            var key = CurrentApiKey();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                MessageBox.Show("Once API_KEY olusturun.", "API_KEY", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Clipboard.SetText(key);
+            _status.Text = "API_KEY panoya kopyalandi.";
+        };
+        g.Controls.Add(btnCopy);
+
+        var hint = UiTheme.CreateSectionHint(
+            "Olustur: yeni anahtar. Kaydet: .env + data\\host_api_key.json.\n" +
+            "SERVIQ ayni anahtari CRM personel kaydina yazar ve host islemlerinde kullanir.",
+            490);
+        hint.Location = new Point(16, 72);
+        hint.Size = new Size(490, 60);
+        g.Controls.Add(hint);
+
+        box.TextChanged += (_, _) =>
+        {
+            if (_syncingApiKey) return;
+            _syncingApiKey = true;
+            try
+            {
+                if (!ReferenceEquals(box, _apiKey) && _apiKey.Text != box.Text)
+                    _apiKey.Text = box.Text;
+                if (!ReferenceEquals(box, _apiKeyHost) && _apiKeyHost.Text != box.Text)
+                    _apiKeyHost.Text = box.Text;
+            }
+            finally
+            {
+                _syncingApiKey = false;
+            }
+        };
+        return g;
+    }
+
+    private string CurrentApiKey()
+    {
+        var key = _apiKey.Text.Trim();
+        if (key.Length == 0) key = _apiKeyHost.Text.Trim();
+        return key;
+    }
+
+    private void SetApiKeyBoxes(string key)
+    {
+        _syncingApiKey = true;
+        try
+        {
+            _apiKey.Text = key;
+            _apiKeyHost.Text = key;
+        }
+        finally
+        {
+            _syncingApiKey = false;
+        }
+    }
+
+    private static string NewApiKey()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(32);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
     private static int AddField(
@@ -1825,7 +1923,14 @@ public sealed class MainForm : Form
 
         var installDir = ServiceHelper.InstallDir;
         var envPath = Path.Combine(installDir, ".env");
-        var jwtSecret = NewJwtSecret();
+        var existingJwt = TryReadEnvValue("JWT_SECRET");
+        var jwtSecret = string.IsNullOrWhiteSpace(existingJwt) ? NewJwtSecret() : existingJwt;
+        var apiKey = CurrentApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+            apiKey = TryReadEnvValue("API_KEY") ?? HostApiKeyStore.Load() ?? "";
+        if (string.IsNullOrWhiteSpace(apiKey))
+            apiKey = NewApiKey();
+        SetApiKeyBoxes(apiKey);
 
         var redisUrl = _useRedis.Checked ? _redisUrl.Text.Trim() : "";
         var rabbitUrl = _useRabbit.Checked ? _rabbitUrl.Text.Trim() : "";
@@ -1877,6 +1982,7 @@ public sealed class MainForm : Form
             ["PERIOD"] = period,
             ["ALLOW_ENV_CONNECTION_FALLBACK"] = "true",
             ["AUTH_REQUIRED"] = _authRequired.Checked ? "true" : "false",
+            ["API_KEY"] = apiKey,
             ["JWT_SECRET"] = jwtSecret,
             ["CORS_ORIGINS"] = "*",
             ["REDIS_URL"] = redisUrl,
@@ -2139,6 +2245,7 @@ public sealed class MainForm : Form
             EnvWriter.Merge(envPath, updates);
             Directory.CreateDirectory(Path.Combine(installDir, "data"));
             Directory.CreateDirectory(Path.Combine(installDir, "logs"));
+            HostApiKeyStore.Save(apiKey);
 
             var profile = new FirmProfile
             {

@@ -63,6 +63,8 @@ public static class HostAdminClient
                 auth.BaseUrl = session.ApiBaseUrl.TrimEnd('/');
         }
         var apiKey = ReadEnvValue("API_KEY");
+        if (string.IsNullOrWhiteSpace(apiKey))
+            apiKey = HostApiKeyStore.Load();
         if (!string.IsNullOrWhiteSpace(apiKey))
             auth.ApiKey = apiKey;
         return auth;

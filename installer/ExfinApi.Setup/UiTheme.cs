@@ -195,7 +195,7 @@ public static class UiTheme
 
         var brand = new Label
         {
-            Text = "EXFIN Insight",
+            Text = "EXFIN API",
             Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold),
             ForeColor = Accent,
             AutoSize = true,
