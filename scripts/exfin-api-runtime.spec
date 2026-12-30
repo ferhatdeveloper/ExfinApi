@@ -102,6 +102,7 @@ hidden = [
     'app.clients.rest_catalog',
     'app.clients.github_queries_sync',
     'app.clients.windows_host',
+    'app.clients.windows_inventory',
     'app.logo_object_log',
     'app.middleware',
     'app.middleware.auth',

@@ -197,6 +197,22 @@ class HostAdminHttpTests(unittest.TestCase):
         r = self.client.get("/api/v1/host/services")
         self.assertEqual(r.status_code, 401)
 
+    def test_inventory_requires_auth_and_windows(self) -> None:
+        for path in (
+            "/api/v1/host/updates",
+            "/api/v1/host/events",
+            "/api/v1/host/antivirus",
+            "/api/v1/host/backups",
+            "/api/v1/host/network",
+        ):
+            denied = self.client.get(path)
+            self.assertEqual(denied.status_code, 401, path)
+            authed = self.client.get(path, headers=self._admin_headers())
+            if sys.platform != "win32":
+                self.assertEqual(authed.status_code, 501, path)
+            else:
+                self.assertIn(authed.status_code, (200, 400, 403), path)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -322,6 +322,11 @@ Kimlik: her host için ayrı admin JWT veya o sunucunun `API_KEY` değeri. Norma
 | POST | `/api/v1/host/services/{name}/start` | Servisi başlat |
 | POST | `/api/v1/host/services/{name}/stop` | Servisi durdur (`confirm=true`; kritik OS için `confirm_critical=true`) |
 | POST | `/api/v1/host/services/{name}/restart` | Servisi yeniden başlat (`confirm=true`) |
+| GET | `/api/v1/host/updates` | Windows Update servisi, bekleyen güncelleme, reboot |
+| GET | `/api/v1/host/events` | System/Application olayları (`limit`, `log`; Security ayrıca) |
+| GET | `/api/v1/host/antivirus` | Microsoft Defender durumu (kapatma yok) |
+| GET | `/api/v1/host/backups` | Windows Server Backup özeti; yoksa boş adaptör |
+| GET | `/api/v1/host/network` | Adaptör, DNS, ağ geçidi (yapılandırma değişmez) |
 
 `ExfinApi` / `ExfinInsightApi` stop/restart HTTP yanıtından sonra gecikmeli uygulanır. `ExfinApiWorker` ve `ExfinCloudflared` normal restart edilir. Kritik OS servisleri ek onay ister.
 

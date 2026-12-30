@@ -1,7 +1,8 @@
 """Windows host yönetimi — yalnızca admin JWT / API_KEY.
 
 Oturum listesi, bağlantı kesme, oturum kapatma, yeniden başlatma,
-yerel şifre, kurulu programlar, performans, Windows servisleri.
+yerel şifre, kurulu programlar, performans, Windows servisleri,
+Update, olay günlüğü, Defender, yedek ve ağ envanteri.
 Yıkıcı işlemler confirm=true ister. Parola loglanmaz.
 """
 
@@ -35,6 +36,13 @@ from app.clients.windows_host import (
     start_windows_service,
     status as host_status,
     stop_windows_service,
+)
+from app.clients.windows_inventory import (
+    antivirus_status,
+    backup_status,
+    network_inventory,
+    windows_events,
+    windows_update_status,
 )
 from app.middleware.host_admin import require_host_admin
 
@@ -238,6 +246,69 @@ async def get_performance(
 ) -> dict[str, Any]:
     try:
         return _with_server(performance_snapshot(top=int(top or 0)), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/updates")
+async def get_windows_updates(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(windows_update_status(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/events")
+async def get_windows_events(
+    limit: Optional[int] = Query(80, ge=1, le=200),
+    log: Optional[str] = Query(
+        None, description="Virgülle: System,Application. Security ayrıca istenmelidir."
+    ),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    logs = [part.strip() for part in (log or "").split(",") if part.strip()]
+    try:
+        return _with_server(
+            windows_events(limit=int(limit or 80), logs=logs or None),
+            identity,
+        )
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/antivirus")
+async def get_antivirus(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(antivirus_status(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backups")
+async def get_backups(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(backup_status(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/network")
+async def get_network(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(network_inventory(), identity)
     except HostAdminError as e:
         _raise_host(e)
         raise
