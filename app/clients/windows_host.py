@@ -833,18 +833,32 @@ def _uninstall_registry_programs() -> list[dict[str, Any]]:
                     version = _reg_str(sk, "DisplayVersion")
                     publisher = _reg_str(sk, "Publisher")
                     install_date = _reg_str(sk, "InstallDate")
+                    install_location = _reg_str(sk, "InstallLocation")
+                    display_icon = _reg_str(sk, "DisplayIcon")
                     system_component = _reg_dword(sk, "SystemComponent")
                     release_type = _reg_str(sk, "ReleaseType")
                     ident = (name.lower(), version.lower(), publisher.lower())
                     if ident in seen:
                         continue
                     seen.add(ident)
+                    launch_path = ""
+                    icon = (display_icon or "").strip().strip('"')
+                    if "," in icon:
+                        head, tail = icon.rsplit(",", 1)
+                        if tail.strip().lstrip("-").isdigit():
+                            icon = head.strip().strip('"')
+                    if icon.lower().endswith(".exe"):
+                        launch_path = icon
                     out.append(
                         {
                             "name": name,
                             "version": version,
                             "publisher": publisher,
                             "install_date": install_date,
+                            "install_location": install_location,
+                            "display_icon": display_icon,
+                            "launch_path": launch_path,
+                            "path": launch_path,
                             "arch": arch,
                             "system_component": bool(system_component),
                             "release_type": release_type,

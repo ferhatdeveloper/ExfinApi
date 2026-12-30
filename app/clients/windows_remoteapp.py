@@ -1,0 +1,229 @@
+"""Windows RemoteApp yayını ve RDP durumu.
+
+Workgroup / RDS olmayan kutularda TSAppAllowList kaydı kullanılır.
+İstemci RemoteApp .rdp dosyası veya tarayıcı masaüstü oturumu ile bağlanır.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from typing import Any, Optional
+
+from app.clients.windows_host import HostAdminError, _require_windows, is_windows
+
+logger = logging.getLogger(__name__)
+
+_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_ALLOWLIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList"
+_APPS = _ALLOWLIST + r"\Applications"
+_TS = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
+_RDP_TCP = r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+
+
+def normalize_alias(raw: str) -> str:
+    alias = (raw or "").strip()
+    if alias.startswith("||"):
+        alias = alias[2:]
+    if not _ALIAS_RE.match(alias):
+        raise HostAdminError(
+            "RemoteApp takma adı harf veya rakamla başlamalı; yalnızca harf, rakam, nokta, alt çizgi ve tire kullanılabilir.",
+            status_code=400,
+        )
+    return alias
+
+
+def alias_from_name(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "", (name or "").replace(" ", ""))
+    if not cleaned:
+        cleaned = "RemoteApp"
+    if cleaned[0].isdigit():
+        cleaned = "App" + cleaned
+    return normalize_alias(cleaned[:64])
+
+
+def _validate_exe_path(path: str) -> str:
+    value = (path or "").strip().strip('"')
+    if not value:
+        raise HostAdminError("RemoteApp program yolu gerekli", status_code=400)
+    if ".." in value.replace("/", "\\").split("\\"):
+        raise HostAdminError("Program yolu göreli olamaz", status_code=400)
+    if not os.path.isabs(value):
+        raise HostAdminError("Program yolu mutlak olmalı", status_code=400)
+    if not value.lower().endswith(".exe"):
+        raise HostAdminError("RemoteApp yalnızca .exe programları yayınlar", status_code=400)
+    if not os.path.isfile(value):
+        raise HostAdminError(f"Program bulunamadı: {value}", status_code=400)
+    return value
+
+
+def _reg_dword(path: str, name: str, default: Optional[int] = None) -> Optional[int]:
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
+        try:
+            val, _typ = winreg.QueryValueEx(key, name)
+            return int(val)
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return default
+
+
+def _reg_sz(key: Any, name: str, default: str = "") -> str:
+    import winreg
+
+    try:
+        val, _typ = winreg.QueryValueEx(key, name)
+        return str(val or default)
+    except OSError:
+        return default
+
+
+def rdp_status() -> dict[str, Any]:
+    if not is_windows():
+        return {
+            "ok": False,
+            "windows": False,
+            "enabled": False,
+            "port": 3389,
+            "nla": None,
+            "error": "RDP durumu yalnızca Windows API sunucusunda okunur",
+        }
+    deny = _reg_dword(_TS, "fDenyTSConnections", 1)
+    port = _reg_dword(_RDP_TCP, "PortNumber", 3389) or 3389
+    nla = _reg_dword(_RDP_TCP, "UserAuthentication", None)
+    enabled = deny == 0
+    return {
+        "ok": True,
+        "windows": True,
+        "enabled": enabled,
+        "deny_connections": deny,
+        "port": int(port),
+        "nla": None if nla is None else bool(nla),
+        "destination": f"127.0.0.1:{int(port)}",
+    }
+
+
+def list_remote_apps() -> dict[str, Any]:
+    _require_windows()
+    import winreg
+
+    apps: list[dict[str, Any]] = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _APPS)
+    except OSError:
+        root = None
+    if root is not None:
+        try:
+            index = 0
+            while True:
+                try:
+                    alias = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    key = winreg.OpenKey(root, alias)
+                except OSError:
+                    continue
+                try:
+                    apps.append(
+                        {
+                            "alias": alias,
+                            "name": _reg_sz(key, "Name", alias),
+                            "path": _reg_sz(key, "Path"),
+                            "command_line": _reg_sz(key, "RequiredCommandLine"),
+                            "icon_path": _reg_sz(key, "IconPath"),
+                            "show_in_portal": bool(_reg_dword_key(key, "ShowInTSWA", 1)),
+                            "remote_program": f"||{alias}",
+                        }
+                    )
+                finally:
+                    winreg.CloseKey(key)
+        finally:
+            winreg.CloseKey(root)
+    apps.sort(key=lambda row: str(row.get("name") or "").lower())
+    disabled = _reg_dword(_ALLOWLIST, "fDisabledAllowList", 1)
+    status = rdp_status()
+    return {
+        "ok": True,
+        "count": len(apps),
+        "apps": apps,
+        "allow_list_enforced": disabled == 0,
+        "rdp": status,
+    }
+
+
+def _reg_dword_key(key: Any, name: str, default: int = 0) -> int:
+    import winreg
+
+    try:
+        val, _typ = winreg.QueryValueEx(key, name)
+        return int(val)
+    except OSError:
+        return default
+
+
+def publish_remote_app(
+    *,
+    name: str,
+    path: str,
+    alias: str = "",
+    command_line: str = "",
+) -> dict[str, Any]:
+    _require_windows()
+    import winreg
+
+    display = (name or "").strip()
+    if not display:
+        raise HostAdminError("RemoteApp adı gerekli", status_code=400)
+    exe = _validate_exe_path(path)
+    app_alias = normalize_alias(alias) if (alias or "").strip() else alias_from_name(display)
+    cmdline = (command_line or "").strip()
+
+    allow = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, _ALLOWLIST, 0, winreg.KEY_SET_VALUE)
+    try:
+        winreg.SetValueEx(allow, "fDisabledAllowList", 0, winreg.REG_DWORD, 0)
+    finally:
+        winreg.CloseKey(allow)
+
+    key = winreg.CreateKeyEx(
+        winreg.HKEY_LOCAL_MACHINE,
+        _APPS + "\\" + app_alias,
+        0,
+        winreg.KEY_SET_VALUE,
+    )
+    try:
+        winreg.SetValueEx(key, "Name", 0, winreg.REG_SZ, display)
+        winreg.SetValueEx(key, "Path", 0, winreg.REG_SZ, exe)
+        winreg.SetValueEx(key, "VPath", 0, winreg.REG_SZ, exe)
+        winreg.SetValueEx(key, "IconPath", 0, winreg.REG_SZ, exe)
+        winreg.SetValueEx(key, "IconIndex", 0, winreg.REG_DWORD, 0)
+        winreg.SetValueEx(key, "ShowInTSWA", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(key, "CommandLineSetting", 0, winreg.REG_DWORD, 1 if cmdline else 0)
+        winreg.SetValueEx(key, "RequiredCommandLine", 0, winreg.REG_SZ, cmdline)
+    finally:
+        winreg.CloseKey(key)
+
+    logger.warning("remoteapp published alias=%s path=%s", app_alias, exe)
+    listed = list_remote_apps()
+    match = next((row for row in listed["apps"] if row["alias"] == app_alias), None)
+    return {"ok": True, "action": "publish", "app": match, "rdp": listed["rdp"]}
+
+
+def unpublish_remote_app(alias: str) -> dict[str, Any]:
+    _require_windows()
+    import winreg
+
+    app_alias = normalize_alias(alias)
+    try:
+        winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, _APPS + "\\" + app_alias)
+    except FileNotFoundError as exc:
+        raise HostAdminError(f"RemoteApp bulunamadı: {app_alias}", status_code=404) from exc
+    except OSError as exc:
+        raise HostAdminError(f"RemoteApp silinemedi: {app_alias}", status_code=400) from exc
+    logger.warning("remoteapp unpublished alias=%s", app_alias)
+    return {"ok": True, "action": "unpublish", "alias": app_alias}

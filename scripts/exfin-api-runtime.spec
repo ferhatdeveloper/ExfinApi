@@ -26,6 +26,9 @@ if _root_yaml.is_file():
 _env_example = ROOT / '.env.example'
 if _env_example.is_file():
     _datas.append((str(_env_example), '.'))
+_rdp_static = ROOT / 'app' / 'static' / 'rdp'
+if _rdp_static.is_dir():
+    _datas.append((str(_rdp_static), 'app/static/rdp'))
 
 # EXFIN Insight brand icon (same asset as WinForms Setup / NSIS shortcuts)
 _icon = ROOT / 'installer' / 'icon.ico'
@@ -84,6 +87,7 @@ hidden = [
     'app.routers.database',
     'app.routers.health',
     'app.routers.host_admin',
+    'app.routers.rdp_gateway',
     'app.routers.jobs',
     'app.routers.logo_object',
     'app.routers.logo_rest',
@@ -103,6 +107,11 @@ hidden = [
     'app.clients.github_queries_sync',
     'app.clients.windows_host',
     'app.clients.windows_inventory',
+    'app.clients.windows_app_scan',
+    'app.clients.windows_remoteapp',
+    'app.clients.windows_user_files',
+    'app.clients.rdp_cleanpath',
+    'app.clients.rdp_sessions',
     'app.logo_object_log',
     'app.middleware',
     'app.middleware.auth',

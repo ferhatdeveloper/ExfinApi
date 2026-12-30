@@ -13,21 +13,26 @@ import os
 import platform
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
 
+from app.clients.rdp_sessions import create_session
 from app.clients.windows_host import (
     HostAdminError,
     disconnect_session,
     is_api_self_service,
+    is_blocked_account,
     is_critical_os_service,
+    is_windows,
     list_installed_programs,
     list_local_users,
     list_sessions,
     list_windows_services,
     logoff_session,
+    normalize_username,
     performance_snapshot,
     restart_server,
     restart_windows_service,
@@ -36,6 +41,18 @@ from app.clients.windows_host import (
     start_windows_service,
     status as host_status,
     stop_windows_service,
+)
+from app.clients.windows_app_scan import list_remoteapp_candidates
+from app.clients.windows_remoteapp import (
+    list_remote_apps,
+    publish_remote_app,
+    rdp_status,
+    unpublish_remote_app,
+)
+from app.clients.windows_user_files import (
+    list_user_files,
+    read_user_file,
+    require_published_remote_apps,
 )
 from app.clients.windows_inventory import (
     antivirus_status,
@@ -71,6 +88,24 @@ class ServiceActionBody(BaseModel):
         False, description="Kritik OS servisi için ek onay"
     )
     delay_sec: int = Field(3, ge=2, le=30)
+
+
+class RemoteAppBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    path: str = Field(..., min_length=3, max_length=512)
+    alias: str = Field("", max_length=64)
+    command_line: str = Field("", max_length=512)
+    confirm: bool = Field(False, description="Yayın için true zorunlu")
+
+
+class RemoteAppDeleteBody(BaseModel):
+    confirm: bool = Field(False, description="Kaldırmak için true zorunlu")
+
+
+class BrowserRdpBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    mode: str = Field("desktop", description="desktop veya remoteapp")
+    alias: str = Field("", max_length=64)
 
 
 def _server_identity(actor: Optional[str] = None) -> dict[str, Any]:
@@ -407,6 +442,216 @@ async def post_service_restart(
             bool(result.get("scheduled")),
         )
         return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+def _public_base(request: Request) -> str:
+    public = (
+        os.environ.get("PUBLIC_API_URL")
+        or os.environ.get("EXFIN_PUBLIC_API_URL")
+        or ""
+    ).strip().rstrip("/")
+    if public:
+        return public
+    return str(request.base_url).rstrip("/")
+
+
+@router.get("/rdp")
+async def get_rdp_status(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    if not is_windows():
+        raise HTTPException(
+            status_code=501,
+            detail="RDP durumu yalnızca Windows API sunucusunda okunur.",
+        )
+    return _with_server(rdp_status(), identity)
+
+
+@router.get("/remoteapp/candidates")
+async def get_remoteapp_candidates(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    try:
+        return _with_server(list_remoteapp_candidates(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/remoteapp")
+async def get_remote_apps(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    try:
+        return _with_server(list_remote_apps(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/remoteapp")
+async def post_remote_app(
+    body: RemoteAppBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "RemoteApp yayınlama")
+    try:
+        result = publish_remote_app(
+            name=body.name,
+            path=body.path,
+            alias=body.alias,
+            command_line=body.command_line,
+        )
+        logger.warning(
+            "host_admin remoteapp publish alias=%s actor=%s",
+            (result.get("app") or {}).get("alias"),
+            identity.get("sub"),
+        )
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.delete("/remoteapp/{alias}")
+async def delete_remote_app(
+    alias: str = Path(..., min_length=1, max_length=64),
+    confirm: bool = Query(False),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="RemoteApp kaldırma için confirm=true gerekli.",
+        )
+    try:
+        result = unpublish_remote_app(alias)
+        logger.warning(
+            "host_admin remoteapp unpublish alias=%s actor=%s",
+            alias,
+            identity.get("sub"),
+        )
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/rdp/sessions")
+async def post_browser_rdp_session(
+    body: BrowserRdpBody,
+    request: Request,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not is_windows():
+        raise HTTPException(
+            status_code=501,
+            detail="Tarayıcı RDP yalnızca Windows API sunucusunda açılır.",
+        )
+    try:
+        username = normalize_username(body.username)
+        if is_blocked_account(username):
+            raise HostAdminError("Bu hesapla RDP oturumu açılamaz.", status_code=403)
+        mode = (body.mode or "desktop").strip().lower()
+        if mode not in {"desktop", "remoteapp"}:
+            raise HostAdminError("mode desktop veya remoteapp olmalı.", status_code=400)
+        status = rdp_status()
+        if not status.get("enabled"):
+            raise HostAdminError("Bu sunucuda Remote Desktop kapalı.", status_code=400)
+        alias = ""
+        remoteapp_name = ""
+        if mode == "remoteapp":
+            listed = list_remote_apps()
+            alias = (body.alias or "").strip().lstrip("|")
+            match = next(
+                (row for row in listed.get("apps") or [] if row.get("alias") == alias),
+                None,
+            )
+            if match is None:
+                raise HostAdminError(f"RemoteApp bulunamadı: {alias}", status_code=404)
+            remoteapp_name = str(match.get("name") or alias)
+        grant = create_session(
+            username=username,
+            mode=mode,
+            destination=str(status.get("destination") or "127.0.0.1:3389"),
+            alias=alias,
+            remoteapp_name=remoteapp_name,
+        )
+        base = _public_base(request)
+        logger.info(
+            "host_admin browser rdp grant user=%s mode=%s actor=%s",
+            username,
+            mode,
+            identity.get("sub"),
+        )
+        return _with_server(
+            {
+                "ok": True,
+                "expires_in": grant["expires_in"],
+                "username": username,
+                "mode": mode,
+                "alias": alias,
+                "connect_url": f"{base}/rdp/",
+                "token": grant["token"],
+            },
+            identity,
+        )
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/users/{username}/files")
+async def get_user_files(
+    username: str = Path(..., min_length=1, max_length=64),
+    folder: str = Query("desktop"),
+    path: str = Query(""),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        require_published_remote_apps()
+        return _with_server(list_user_files(username, folder=folder, relpath=path), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/users/{username}/files/preview")
+async def get_user_file_preview(
+    username: str = Path(..., min_length=1, max_length=64),
+    folder: str = Query("desktop"),
+    path: str = Query(..., min_length=1),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        require_published_remote_apps()
+        return _with_server(
+            read_user_file(username, folder=folder, relpath=path, preview=True),
+            identity,
+        )
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/users/{username}/files/download")
+async def get_user_file_download(
+    username: str = Path(..., min_length=1, max_length=64),
+    folder: str = Query("desktop"),
+    path: str = Query(..., min_length=1),
+    identity: dict = Depends(require_host_admin),
+) -> FileResponse:
+    try:
+        require_published_remote_apps()
+        info = read_user_file(username, folder=folder, relpath=path, preview=False)
+        logger.info(
+            "host_admin file download user=%s folder=%s actor=%s",
+            username,
+            folder,
+            identity.get("sub"),
+        )
+        return FileResponse(
+            info["path"],
+            filename=str(info["name"]),
+            media_type="application/octet-stream",
+        )
     except HostAdminError as e:
         _raise_host(e)
         raise

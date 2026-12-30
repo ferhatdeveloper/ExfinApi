@@ -25,6 +25,7 @@ from app.routers import (
     health,
     host_admin,
     jobs,
+    rdp_gateway,
     logo_users,
     metrics_router,
     queries,
@@ -245,6 +246,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(setup.router)
     app.include_router(host_admin.router)
+    app.include_router(rdp_gateway.router)
     app.include_router(metrics_router.router)
     app.include_router(auth.router)
     app.include_router(connections.router)
