@@ -1,0 +1,176 @@
+# LOGO sorgu havuzu — Cari
+# Kaynak (tablo adları): https://github.com/ugurozpinar/Logo (Tablo Açıklamaları)
+# Çalıştırma: yalnızca MSSQL; Logo Object çağrılmaz.
+queries:
+  - id: logo-001
+    code: L_CARI_001
+    name: Cari Hesap Listesi
+    category: Cari Hesap
+    subcategory: Temel Raporlar
+    table_name: LG_CLCARD
+    description_tr: Tüm cari hesapların listesi
+    attribution: ugurozpinar/Logo Tablo Açıklamaları (LG_CLCARD)
+    parameters: [firm_no, period]
+    # TEL1/TEL2 bu şemada yok — TELNRS1/TELNRS2
+    sql_template: |
+      SELECT TOP 5000
+        LOGICALREF, CODE, DEFINITION_, ADDR1, ADDR2, CITY, COUNTRY,
+        TCKNO, TAXNR, TAXOFFICE,
+        TELNRS1 AS TEL1, TELNRS2 AS TEL2, EMAILADDR
+      FROM LG_{FirmNo}_CLCARD WITH (NOLOCK)
+      WHERE ACTIVE = 0
+      ORDER BY CODE
+
+  - id: logo-002
+    code: L_CARI_002
+    name: Cari Hesap Bakiyeleri
+    category: Cari Hesap
+    subcategory: Bakiye Raporları
+    table_name: LG_CLFLINE
+    description_tr: Cari hesapların borç/alacak bakiyeleri
+    attribution: ugurozpinar/Logo (CLCARD + CLFLINE)
+    parameters: [firm_no, period]
+    # Bu DB’de CLFLINE’da DEBIT/CREDIT yok — SIGN (0 borç / 1 alacak) + AMOUNT
+    sql_template: |
+      SELECT TOP 5000
+        C.CODE, C.DEFINITION_,
+        SUM(CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE 0 END) AS TOPLAM_BORC,
+        SUM(CASE WHEN CL.SIGN = 1 THEN ISNULL(CL.AMOUNT, 0) ELSE 0 END) AS TOPLAM_ALACAK,
+        SUM(CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END) AS BAKIYE
+      FROM LG_{FirmNo}_CLCARD C WITH (NOLOCK)
+      LEFT JOIN LG_{FirmNo}_{Period}_CLFLINE CL WITH (NOLOCK)
+        ON C.LOGICALREF = CL.CLIENTREF
+      GROUP BY C.CODE, C.DEFINITION_
+      ORDER BY C.CODE
+
+  - id: logo-003
+    code: L_CARI_003
+    name: Cari Hesap Hareketleri
+    category: Cari Hesap
+    subcategory: Hareket Raporları
+    table_name: LG_CLFLINE
+    description_tr: Cari hesap detaylı hareketleri (tarih aralığı)
+    attribution: ugurozpinar/Logo CLFLINE TRCODE/MODULENR
+    parameters: [firm_no, period, date_from, date_to]
+    sql_template: |
+      SELECT TOP 5000
+        CL.DATE_, C.CODE, C.DEFINITION_,
+        CL.LINEEXP,
+        CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE 0 END AS BORC,
+        CASE WHEN CL.SIGN = 1 THEN ISNULL(CL.AMOUNT, 0) ELSE 0 END AS ALACAK,
+        CL.AMOUNT, CL.SIGN, CL.REPORTRATE,
+        CL.TRCODE, CL.MODULENR, CL.DOCODE
+      FROM LG_{FirmNo}_{Period}_CLFLINE CL WITH (NOLOCK)
+      INNER JOIN LG_{FirmNo}_CLCARD C WITH (NOLOCK)
+        ON CL.CLIENTREF = C.LOGICALREF
+      WHERE CL.DATE_ BETWEEN @BaslangicTarihi AND @BitisTarihi
+      ORDER BY CL.DATE_, CL.LOGICALREF
+
+  - id: logo-004
+    code: L_CARI_004
+    name: Cari Yaşlandırma
+    category: Cari Hesap
+    subcategory: Analiz Raporları
+    table_name: LG_CLFLINE
+    description_tr: Vade bazlı cari yaşlandırma
+    parameters: [firm_no, period]
+    sql_template: |
+      SELECT TOP 5000
+        C.CODE, C.DEFINITION_,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) <= 30 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT,0) ELSE -ISNULL(CL.AMOUNT,0) END ELSE 0 END) AS DONEM_0_30,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) BETWEEN 31 AND 60 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT,0) ELSE -ISNULL(CL.AMOUNT,0) END ELSE 0 END) AS DONEM_31_60,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) BETWEEN 61 AND 90 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT,0) ELSE -ISNULL(CL.AMOUNT,0) END ELSE 0 END) AS DONEM_61_90,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) > 90 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT,0) ELSE -ISNULL(CL.AMOUNT,0) END ELSE 0 END) AS DONEM_90_UZERI
+      FROM LG_{FirmNo}_CLCARD C WITH (NOLOCK)
+      LEFT JOIN LG_{FirmNo}_{Period}_CLFLINE CL WITH (NOLOCK)
+        ON C.LOGICALREF = CL.CLIENTREF
+      GROUP BY C.CODE, C.DEFINITION_
+
+  - id: logo-005
+    code: L_CARI_005
+    name: Cari Risk Analizi
+    category: Cari Hesap
+    subcategory: Analiz Raporları
+    table_name: LG_CLCARD
+    description_tr: Risk limitleri ve kullanım
+    parameters: [firm_no, period]
+    sql_template: |
+      SELECT TOP 5000
+        C.CODE, C.DEFINITION_, C.RISKLIMIT,
+        ISNULL((
+          SELECT SUM(CASE WHEN SIGN = 0 THEN ISNULL(AMOUNT,0) ELSE -ISNULL(AMOUNT,0) END)
+          FROM LG_{FirmNo}_{Period}_CLFLINE WITH (NOLOCK)
+          WHERE CLIENTREF = C.LOGICALREF
+        ), 0) AS BAKIYE,
+        C.RISKLIMIT - ISNULL((
+          SELECT SUM(CASE WHEN SIGN = 0 THEN ISNULL(AMOUNT,0) ELSE -ISNULL(AMOUNT,0) END)
+          FROM LG_{FirmNo}_{Period}_CLFLINE WITH (NOLOCK)
+          WHERE CLIENTREF = C.LOGICALREF
+        ), 0) AS KALAN_LIMIT
+      FROM LG_{FirmNo}_CLCARD C WITH (NOLOCK)
+      WHERE C.RISKLIMIT > 0
+
+  - id: logo-022
+    code: L_CARI_006
+    name: Cari Fiş Listesi
+    category: Cari Hesap
+    subcategory: Fiş Raporları
+    table_name: LG_CLFICHE
+    description_tr: Cari hesap fişleri (CLFICHE)
+    attribution: ugurozpinar/Logo LG_XXX_XX_CLFICHE
+    parameters: [firm_no, period, date_from, date_to]
+    sql_template: |
+      SELECT TOP 5000
+        F.LOGICALREF, F.FICHENO, F.DATE_, F.TRCODE, F.GENEXP1,
+        C.CODE AS CARI_KODU, C.DEFINITION_ AS CARI_ADI,
+        F.DEBIT, F.CREDIT
+      FROM LG_{FirmNo}_{Period}_CLFICHE F WITH (NOLOCK)
+      LEFT JOIN LG_{FirmNo}_CLCARD C WITH (NOLOCK)
+        ON F.CLIENTREF = C.LOGICALREF
+      WHERE F.DATE_ BETWEEN @BaslangicTarihi AND @BitisTarihi
+      ORDER BY F.DATE_ DESC
+
+  - id: logo-087
+    code: L_MIND_AGING
+    name: Borç Yaşlandırma (Mind Aging)
+    category: Cari Hesap
+    subcategory: Mind Insight
+    table_name: LG_CLFLINE
+    description_tr: Mind AGING REPORT — cari borç yaşlandırma bucket’ları (TODAY…31-45 + 46+)
+    parameters: [firm_no, period]
+    sql_template: |
+      SELECT TOP 5000
+        C.CODE AS CUSTOMER_CODE,
+        C.DEFINITION_ AS CUSTOMER,
+        ISNULL(NULLIF(LTRIM(RTRIM(C.CITY)), N''), N'(şube yok)') AS BRANCH,
+        ISNULL((
+          SELECT TOP 1 SLM.DEFINITION_
+          FROM LG_{FirmNo}_{Period}_CLFLINE X WITH (NOLOCK)
+          LEFT JOIN LG_SLSMAN SLM WITH (NOLOCK) ON SLM.LOGICALREF = X.SALESMANREF
+          WHERE X.CLIENTREF = C.LOGICALREF
+            AND ISNULL(X.CANCELLED, 0) = 0
+            AND ISNULL(X.SALESMANREF, 0) > 0
+          ORDER BY X.DATE_ DESC
+        ), N'(atanmamış)') AS SALESMAN,
+        ISNULL(C.DBSLIMIT1, 0) AS CREDIT_LIMIT,
+        ISNULL(NULLIF(LTRIM(RTRIM(C.TRADINGGRP)), N''), ISNULL(C.SPECODE, N'')) AS TRADE_GROUP,
+        ISNULL(PP.DEFINITION_, ISNULL(PP.CODE, N'')) AS CREDIT_PERIOD,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) <= 0 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END ELSE 0 END) AS TODAY,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) BETWEEN 1 AND 7 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END ELSE 0 END) AS LATE_1_7,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) BETWEEN 8 AND 15 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END ELSE 0 END) AS LATE_8_15,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) BETWEEN 16 AND 30 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END ELSE 0 END) AS LATE_16_30,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) BETWEEN 31 AND 45 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END ELSE 0 END) AS LATE_31_45,
+        SUM(CASE WHEN DATEDIFF(DAY, CL.DATE_, GETDATE()) > 45 THEN CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END ELSE 0 END) AS LATE_46_PLUS,
+        SUM(CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END) AS TOTAL_BALANCE
+      FROM LG_{FirmNo}_CLCARD C WITH (NOLOCK)
+      INNER JOIN LG_{FirmNo}_{Period}_CLFLINE CL WITH (NOLOCK)
+        ON CL.CLIENTREF = C.LOGICALREF AND ISNULL(CL.CANCELLED, 0) = 0
+      LEFT JOIN LG_{FirmNo}_PAYPLANS PP WITH (NOLOCK) ON PP.LOGICALREF = C.PAYMENTREF
+      WHERE C.ACTIVE = 0 AND C.CODE <> N'ÿ'
+      GROUP BY
+        C.LOGICALREF, C.CODE, C.DEFINITION_, C.CITY, C.DBSLIMIT1,
+        C.TRADINGGRP, C.SPECODE, PP.DEFINITION_, PP.CODE
+      HAVING SUM(CASE WHEN CL.SIGN = 0 THEN ISNULL(CL.AMOUNT, 0) ELSE -ISNULL(CL.AMOUNT, 0) END) <> 0
+      ORDER BY TOTAL_BALANCE DESC
+
+  # logo-087 tek kayıt (üstteki L_MIND_AGING) — çift id kaldırıldı

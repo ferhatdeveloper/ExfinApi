@@ -1,0 +1,279 @@
+name: EXFIN API Setup Release
+
+# Veri sunucusu NSIS + WinForms + ExfinApi.exe (self-contained) kurulum paketi
+#
+# Tetikleme:
+#   git tag api-setup-v1.0.34 && git push origin api-setup-v1.0.34
+#   Actions -> EXFIN API Setup Release -> Run workflow (version=1.0.34)
+#
+# Cikti:
+#   GitHub Release asset: EXFIN.API-Setup-<version>.exe
+
+on:
+  push:
+    tags:
+      - 'api-setup-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver (tag api-setup-vX.Y.Z). Bos = 1.0.40'
+        required: false
+        default: '1.0.61'
+      create_release:
+        description: 'GitHub Release olustur / guncelle'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: exfin-api-setup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-nsis:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $ref = "${{ github.ref_name }}"
+            if ($ref -match '^api-setup-v(.+)$') { $v = $Matches[1] }
+          }
+          if ([string]::IsNullOrWhiteSpace($v)) { $v = "1.0.61" }
+          $v = $v.TrimStart('v')
+          echo "PACKAGE_VERSION=$v" >> $env:GITHUB_ENV
+          echo "RELEASE_TAG=api-setup-v$v" >> $env:GITHUB_ENV
+          echo "ASSET_NAME=EXFIN.API-Setup-$v.exe" >> $env:GITHUB_ENV
+          Write-Host "version=$v tag=api-setup-v$v"
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+
+      - name: Build ExfinApi.exe (PyInstaller)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-windows.txt
+          python -m pip install "pyinstaller>=6.0"
+          .\scripts\build-api-runtime.ps1
+          $exe = Join-Path (Get-Location) "dist\ExfinApi.exe"
+          if (-not (Test-Path $exe)) { throw "ExfinApi.exe missing: $exe" }
+          $item = Get-Item $exe
+          Write-Host "ExfinApi.exe: $($item.FullName) ($([math]::Round($item.Length/1MB,2)) MB)"
+          echo "EXFIN_API_EXE=$($item.FullName)" >> $env:GITHUB_ENV
+
+      - name: Install NSIS (makensis)
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $makensis = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "${env:ProgramFiles}\NSIS\makensis.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $makensis) { throw "makensis bulunamadi (choco nsis)" }
+          echo "MAKENSIS=$makensis" >> $env:GITHUB_ENV
+          & $makensis /VERSION
+
+      - name: Download nssm.exe (win64) for payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:GITHUB_WORKSPACE "installer\tools"
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+          $dest = Join-Path $tools "nssm.exe"
+          $zipUrl = "https://nssm.cc/release/nssm-2.24.zip"
+          $tmp = Join-Path $env:RUNNER_TEMP "nssm-2.24"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zipFile = Join-Path $tmp "nssm-2.24.zip"
+          try {
+            Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile -UseBasicParsing
+          } catch {
+            Write-Host "nssm.cc download failed; trying choco nssm..."
+            choco install nssm -y --no-progress
+            $chocoNssm = Join-Path $env:ProgramData "chocolatey\lib\nssm\tools\nssm.exe"
+            if (-not (Test-Path $chocoNssm)) {
+              $cmd = Get-Command nssm -ErrorAction SilentlyContinue
+              if ($cmd) { $chocoNssm = $cmd.Source }
+            }
+            if (-not (Test-Path $chocoNssm)) { throw "nssm.exe not found after choco fallback" }
+            Copy-Item $chocoNssm $dest -Force
+            echo "NSSM_EXE=$dest" >> $env:GITHUB_ENV
+            Write-Host "nssm via choco: $dest"
+            exit 0
+          }
+          Expand-Archive -Path $zipFile -DestinationPath $tmp -Force
+          $fromZip = Join-Path $tmp "nssm-2.24\win64\nssm.exe"
+          if (-not (Test-Path $fromZip)) {
+            $hit = Get-ChildItem -Path $tmp -Recurse -Filter "nssm.exe" |
+              Where-Object { $_.FullName -match '[\\/]win64[\\/]nssm\.exe$' } |
+              Select-Object -First 1
+            if ($hit) { $fromZip = $hit.FullName }
+          }
+          if (-not (Test-Path $fromZip)) { throw "win64 nssm.exe missing in zip" }
+          Copy-Item $fromZip $dest -Force
+          echo "NSSM_EXE=$dest" >> $env:GITHUB_ENV
+          $item = Get-Item $dest
+          Write-Host "nssm.exe: $($item.FullName) ($([math]::Round($item.Length/1KB,1)) KB)"
+
+      - name: Download cloudflared.exe (win64) for payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:GITHUB_WORKSPACE "installer\tools"
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+          $dest = Join-Path $tools "cloudflared.exe"
+          $url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+          Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+          $item = Get-Item $dest
+          if ($item.Length -lt 1000000) { throw "cloudflared.exe too small: $($item.Length)" }
+          echo "CLOUDFLARED_EXE=$dest" >> $env:GITHUB_ENV
+          Write-Host "cloudflared.exe: $($item.FullName) ($([math]::Round($item.Length/1MB,2)) MB)"
+
+      - name: Build NSIS + WinForms installer
+        shell: pwsh
+        run: |
+          Set-Location installer
+          .\build.ps1 -Version $env:PACKAGE_VERSION
+          $out = Join-Path (Get-Location) "output\$env:ASSET_NAME"
+          if (-not (Test-Path $out)) { throw "Cikti yok: $out" }
+          $item = Get-Item $out
+          Write-Host "Built: $($item.FullName) ($([math]::Round($item.Length/1MB,2)) MB)"
+          # Sanity: staged ExfinApi.exe + nssm.exe must exist in payload used by NSIS
+          $stagedSetup = Join-Path (Get-Location) "payload\ExfinApi.Setup.exe"
+          if (-not (Test-Path $stagedSetup)) { throw "payload\ExfinApi.Setup.exe missing after build" }
+          $stagedSetupLen = (Get-Item $stagedSetup).Length
+          if ($stagedSetupLen -lt 5MB) { throw "payload\ExfinApi.Setup.exe too small: $stagedSetupLen" }
+          $staged = Join-Path (Get-Location) "payload\ExfinApi.exe"
+          if (-not (Test-Path $staged)) { throw "payload\ExfinApi.exe missing after build" }
+          $stagedNssm = Join-Path (Get-Location) "payload\nssm.exe"
+          if (-not (Test-Path $stagedNssm)) { throw "payload\nssm.exe missing after build" }
+          $stagedCf = Join-Path (Get-Location) "payload\cloudflared.exe"
+          if (-not (Test-Path $stagedCf)) { throw "payload\cloudflared.exe missing after build" }
+          $stagedOdbc = Join-Path (Get-Location) "payload\redist\msodbcsql18.msi"
+          if (-not (Test-Path $stagedOdbc)) { throw "payload\redist\msodbcsql18.msi missing after build" }
+          $stagedOdbc17 = Join-Path (Get-Location) "payload\redist\msodbcsql17.msi"
+          if (-not (Test-Path $stagedOdbc17)) { throw "payload\redist\msodbcsql17.msi missing after build" }
+          echo "INSTALLER_PATH=$($item.FullName)" >> $env:GITHUB_ENV
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: exfin-insight-api-setup-${{ env.PACKAGE_VERSION }}
+          path: ${{ env.INSTALLER_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create / update GitHub Release
+        if: ${{ github.event_name == 'push' || github.event.inputs.create_release != 'false' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $asset = $env:INSTALLER_PATH
+          $title = "EXFIN API Setup $env:PACKAGE_VERSION"
+          $notes = @"
+          ## EXFIN API - veri sunucusu kurulumu
+
+          NSIS + WinForms + **ExfinApi.exe** (self-contained). **API / kullanici sunucusuna** kurun.
+          SQL baska makinede olabilir; ODBC surucusu kurulumda **bu API sunucusuna** kurulur (yeni Windows: Driver 18, eski Windows: Driver 17 / yerlesik SQL Server).
+          lanly.app icin cloudflared bu API sunucusunda calisir; sabit IP gerekmez. Yerel IP degisirse Cloudflare origin guncellenir. WinForms **Veri guncelle** cache + MSSQL yeniler; **Surum** yeni Setup paketini kurar.
+          Python PATH gerekmez.
+
+          ### Dosya
+          - ``$env:ASSET_NAME`` - yonetici olarak calistirin
+
+          ### Sonrasi
+          1. WinForms Setup: MSSQL host = uzak DB IP (ornek 192.168.0.221:1433) + Object (opsiyonel)
+          2. Object COM: **DLL kaydet (regsvr32)** + ``LOBJECTS.exe /RegServer`` (veya Logo REGISTER.BAT)
+          3. ProgID: ``UnityObjects.UnityApplication`` — 80040154 ise COM kayit yok
+          4. Windows Service (ExfinApi, CMD yok — pencere kapaninca API ayakta kalir)
+          5. Firewall: tum inbound TCP/UDP + Remote Desktop
+          6. BI istemci: ``VITE_EXFIN_API_URL=http://<sunucu-ip>:8000``
+
+          Docs: ``docs/logo-object-python.md``
+
+          Health: ``http://127.0.0.1:8000/api/v1/health``
+
+          Upgrade: eski kurulumu kaldirip bu surumu kurun.
+          "@
+
+          # Existence check: do not fail the step when the release is missing
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag 2>$null | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($releaseExists) {
+            Write-Host "Release exists: $tag - uploading asset"
+            gh release upload $tag $asset --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+          } else {
+            Write-Host "Creating release: $tag"
+            gh release create $tag $asset --title $title --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }
+
+          $url = gh release view $tag --json url -q .url
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($url)) {
+            throw "gh release view failed ($LASTEXITCODE)"
+          }
+          Write-Host "Release: $url"
+          echo "RELEASE_URL=$url" >> $env:GITHUB_ENV
+
+      - name: Trigger Dokploy redeploy (optional webhook)
+        shell: bash
+        env:
+          DOKPLOY_WEBHOOK_URL: ${{ secrets.DOKPLOY_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DOKPLOY_WEBHOOK_URL:-}" ]]; then
+            echo "DOKPLOY_WEBHOOK_URL secret yok — atlandi. Elle: Dokploy UI Redeploy veya scripts/trigger-dokploy-redeploy.sh"
+            exit 0
+          fi
+          echo "POST Dokploy webhook (uzak query pool)..."
+          code=$(curl -sS -o /tmp/dokploy-body.txt -w '%{http_code}' \
+            -X POST -H 'Content-Type: application/json' -d '{}' \
+            --max-time 30 "$DOKPLOY_WEBHOOK_URL" || true)
+          echo "HTTP $code"
+          head -c 400 /tmp/dokploy-body.txt || true
+          if [[ "$code" =~ ^2 ]]; then
+            echo "OK Dokploy redeploy triggered"
+          else
+            echo "::warning::Dokploy webhook failed HTTP $code — Redeploy UI ile devam edin"
+          fi
+
+      - name: Summary
+        shell: pwsh
+        run: |
+          @"
+          ## EXFIN API Setup
+
+          - **Version:** $($env:PACKAGE_VERSION)
+          - **Tag:** $($env:RELEASE_TAG)
+          - **Asset:** $($env:ASSET_NAME)
+          - **Runtime:** ExfinApi.exe (PyInstaller, windows-latest)
+          - **Release:** $($env:RELEASE_URL)
+          - **Dokploy:** secrets.DOKPLOY_WEBHOOK_URL varsa tag/release sonrasi webhook
+
+          Download: https://github.com/${{ github.repository }}/releases/tag/$($env:RELEASE_TAG)
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
