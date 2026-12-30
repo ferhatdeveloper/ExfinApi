@@ -142,33 +142,40 @@ public static class MerkezTenantClient
         }
     }
 
-    /// <summary>Lisans / max_users okuma (anon GET). Ağ hatası null değil, istisna olur.</summary>
+    /// <summary>Lisans / max_users okuma (anon GET). Ağ hatasında null; asıl kayıt bridge'den gelir.</summary>
     public static MerkezRegisterResult? TryFetchLicense(string restBase, string firmCode)
     {
         var baseUrl = FinalizeRestBase(restBase);
         var code = NormalizeMerkezCode(firmCode);
         if (code.Length < 2) return null;
 
-        using var http = CreateHttp(TimeSpan.FromSeconds(25));
-        var row = FetchRegistryRow(http, baseUrl, "eq." + Uri.EscapeDataString(code))
-                  ?? FetchRegistryRow(http, baseUrl, "ilike." + Uri.EscapeDataString(IlikeExact(code)));
-        if (row is null) return null;
-
-        var el = row.Value;
-        return new MerkezRegisterResult
+        try
         {
-            Ok = true,
-            AlreadyExists = true,
-            Created = false,
-            Code = el.TryGetProperty("code", out var c) ? c.GetString() ?? code : code,
-            DisplayName = el.TryGetProperty("display_name", out var n) ? n.GetString() ?? "" : "",
-            MaxUsers = ReadInt(el, "max_users"),
-            LicenseExpiry = ReadDate(el, "license_expiry"),
-            ExfinApiUrl = FirstUrl(el),
-            IsActive = el.TryGetProperty("is_active", out var a) && a.ValueKind == JsonValueKind.True
-                || (el.TryGetProperty("is_active", out var a2) && a2.ValueKind != JsonValueKind.False),
-            Message = "Merkez satiri okundu",
-        };
+            using var http = CreateHttp(TimeSpan.FromSeconds(8));
+            var row = FetchRegistryRow(http, baseUrl, "eq." + Uri.EscapeDataString(code))
+                      ?? FetchRegistryRow(http, baseUrl, "ilike." + Uri.EscapeDataString(IlikeExact(code)));
+            if (row is null) return null;
+
+            var el = row.Value;
+            return new MerkezRegisterResult
+            {
+                Ok = true,
+                AlreadyExists = true,
+                Created = false,
+                Code = el.TryGetProperty("code", out var c) ? c.GetString() ?? code : code,
+                DisplayName = el.TryGetProperty("display_name", out var n) ? n.GetString() ?? "" : "",
+                MaxUsers = ReadInt(el, "max_users"),
+                LicenseExpiry = ReadDate(el, "license_expiry"),
+                ExfinApiUrl = FirstUrl(el),
+                IsActive = el.TryGetProperty("is_active", out var a) && a.ValueKind == JsonValueKind.True
+                    || (el.TryGetProperty("is_active", out var a2) && a2.ValueKind != JsonValueKind.False),
+                Message = "Merkez satiri okundu",
+            };
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static JsonElement? FetchRegistryRow(HttpClient http, string baseUrl, string codeFilter)
@@ -244,6 +251,8 @@ public static class MerkezTenantClient
         var key = (apiKey ?? "").Trim();
         if (code.Length < 2) return (false, "Firma kodu gecersiz.");
         if (key.Length < 16) return (false, "API_KEY cok kisa.");
+        var bridge = MerkezClient.UpsertApiKeyAsync(code, key).GetAwaiter().GetResult();
+        if (bridge.Ok) return bridge;
         return CallApiKeyRpc("upsert_exfin_api_key", new Dictionary<string, object?>
         {
             ["p_code"] = code,
@@ -257,6 +266,8 @@ public static class MerkezTenantClient
     {
         var code = NormalizeMerkezCode(firmCode);
         if (code.Length < 2) return null;
+        var bridgeKey = MerkezClient.GetApiKeyAsync(code).GetAwaiter().GetResult();
+        if (!string.IsNullOrWhiteSpace(bridgeKey)) return bridgeKey;
         var (ok, detail) = CallApiKeyRpc("get_exfin_api_key", new Dictionary<string, object?>
         {
             ["p_code"] = code,
@@ -272,7 +283,7 @@ public static class MerkezTenantClient
     {
         try
         {
-            using var http = CreateHttp(TimeSpan.FromSeconds(20));
+            using var http = CreateHttp(TimeSpan.FromSeconds(8));
             var url = $"{DefaultRestBase}/rpc/{rpc}";
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

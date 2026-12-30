@@ -446,26 +446,6 @@ public sealed class MainForm : Form
             string? logoUser = null;
             string? logoDb = null;
 
-            Exception? licenseError = null;
-            MerkezRegisterResult? rpc = null;
-            try
-            {
-                rpc = MerkezTenantClient.TryFetchLicense(MerkezTenantClient.DefaultRestBase, firmCode);
-            }
-            catch (Exception ex)
-            {
-                licenseError = ex;
-            }
-            if (rpc is { Ok: true })
-            {
-                displayName = rpc.DisplayName;
-                if (rpc.LicenseExpiry is not null)
-                    license = rpc.LicenseExpiry.Value.ToString("yyyy-MM-dd");
-                maxUsers = rpc.MaxUsers;
-                apiUrl = rpc.ExfinApiUrl;
-                locked = true;
-            }
-
             Exception? tenantError = null;
             MerkezClient.TenantRow? row = null;
             try
@@ -475,6 +455,29 @@ public sealed class MainForm : Form
             catch (Exception ex)
             {
                 tenantError = ex;
+            }
+
+            Exception? licenseError = null;
+            MerkezRegisterResult? rpc = null;
+            if (row is null)
+            {
+                try
+                {
+                    rpc = MerkezTenantClient.TryFetchLicense(MerkezTenantClient.DefaultRestBase, firmCode);
+                }
+                catch (Exception ex)
+                {
+                    licenseError = ex;
+                }
+            }
+            if (rpc is { Ok: true })
+            {
+                displayName = rpc.DisplayName;
+                if (rpc.LicenseExpiry is not null)
+                    license = rpc.LicenseExpiry.Value.ToString("yyyy-MM-dd");
+                maxUsers = rpc.MaxUsers;
+                apiUrl = rpc.ExfinApiUrl;
+                locked = true;
             }
             if (row is not null)
             {

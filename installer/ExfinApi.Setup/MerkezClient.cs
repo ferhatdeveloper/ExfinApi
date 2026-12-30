@@ -277,21 +277,7 @@ public static class MerkezClient
 
         Exception? last = null;
 
-        // 1) Dogrudan PostgREST (eski surumlerin hizli yolu)
-        try
-        {
-            using var http = CreateHttp();
-            var row = await FetchTenantRowAsync(http, "eq." + Uri.EscapeDataString(code), ct).ConfigureAwait(false)
-                      ?? await FetchTenantRowAsync(http, "ilike." + Uri.EscapeDataString(IlikeExact(code)), ct)
-                          .ConfigureAwait(false);
-            if (row is not null) return row;
-        }
-        catch (Exception ex)
-        {
-            last = ex;
-        }
-
-        // 2) Bridge yedek
+        // 1) Eski yol: RetailEX bridge https://retailex.app/api/merkez/tenant-get
         try
         {
             var bridge = BridgeBaseUrl();
@@ -308,10 +294,24 @@ public static class MerkezClient
                     return JsonSerializer.Deserialize<TenantRow>(rowEl.GetRawText(), JsonOpts);
                 }
             }
-            else if (!res.IsSuccessStatusCode)
+            else if ((int)res.StatusCode != 404)
             {
                 last = new InvalidOperationException($"Merkez bridge HTTP {(int)res.StatusCode}");
             }
+        }
+        catch (Exception ex)
+        {
+            last = ex;
+        }
+
+        // 2) PostgREST yedek — api.retailex.app bazı sunucularda kapalı olabilir
+        try
+        {
+            using var http = CreateHttp();
+            var row = await FetchTenantRowAsync(http, "eq." + Uri.EscapeDataString(code), ct).ConfigureAwait(false)
+                      ?? await FetchTenantRowAsync(http, "ilike." + Uri.EscapeDataString(IlikeExact(code)), ct)
+                          .ConfigureAwait(false);
+            if (row is not null) return row;
         }
         catch (Exception ex)
         {
@@ -380,6 +380,74 @@ public static class MerkezClient
         catch
         {
             return null;
+        }
+    }
+
+    /// <summary>Host API_KEY — bridge. Değer loglanmaz.</summary>
+    public static async Task<string?> GetApiKeyAsync(
+        string firmCode,
+        string? registerToken = null,
+        CancellationToken ct = default)
+    {
+        var code = FirmRegistry.NormalizeFirmCode(firmCode).ToLowerInvariant();
+        if (code.Length < 2) return null;
+        var token = string.IsNullOrWhiteSpace(registerToken)
+            ? MerkezTenantClient.DefaultRegisterToken
+            : registerToken.Trim();
+        try
+        {
+            var (status, body) = await PostJsonAsync(
+                    $"{BridgeBaseUrl()}/api/merkez/tenant-api-key",
+                    new { code, register_token = token },
+                    ct)
+                .ConfigureAwait(false);
+            if (status < 200 || status >= 300 || !TryParseJsonObject(body, out var root))
+                return null;
+            if (!root.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True)
+                return null;
+            if (!root.TryGetProperty("has_key", out var hasEl) || hasEl.ValueKind != JsonValueKind.True)
+                return null;
+            var key = root.TryGetProperty("api_key", out var keyEl) ? (keyEl.GetString() ?? "").Trim() : "";
+            return key.Length >= 16 ? key : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static async Task<(bool Ok, string Detail)> UpsertApiKeyAsync(
+        string firmCode,
+        string apiKey,
+        string? registerToken = null,
+        CancellationToken ct = default)
+    {
+        var code = FirmRegistry.NormalizeFirmCode(firmCode).ToLowerInvariant();
+        var key = (apiKey ?? "").Trim();
+        if (code.Length < 2) return (false, "Firma kodu gecersiz.");
+        if (key.Length < 16) return (false, "API_KEY cok kisa.");
+        var token = string.IsNullOrWhiteSpace(registerToken)
+            ? MerkezTenantClient.DefaultRegisterToken
+            : registerToken.Trim();
+        try
+        {
+            var (status, body) = await PostJsonAsync(
+                    $"{BridgeBaseUrl()}/api/merkez/tenant-api-key-upsert",
+                    new { code, api_key = key, register_token = token },
+                    ct)
+                .ConfigureAwait(false);
+            if (status >= 200 && status < 300 && TryParseJsonObject(body, out var root)
+                && root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                return (true, "ok");
+            var err = body;
+            if (TryParseJsonObject(body, out var errRoot)
+                && errRoot.TryGetProperty("error", out var eEl))
+                err = eEl.GetString() ?? body;
+            return (false, $"HTTP {status}: {Trunc(err, 180)}");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
         }
     }
 
