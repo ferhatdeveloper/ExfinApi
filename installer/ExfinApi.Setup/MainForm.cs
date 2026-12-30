@@ -443,7 +443,16 @@ public sealed class MainForm : Form
             string? logoUser = null;
             string? logoDb = null;
 
-            var rpc = MerkezTenantClient.TryFetchLicense(MerkezTenantClient.DefaultRestBase, firmCode);
+            Exception? licenseError = null;
+            MerkezRegisterResult? rpc = null;
+            try
+            {
+                rpc = MerkezTenantClient.TryFetchLicense(MerkezTenantClient.DefaultRestBase, firmCode);
+            }
+            catch (Exception ex)
+            {
+                licenseError = ex;
+            }
             if (rpc is { Ok: true })
             {
                 displayName = rpc.DisplayName;
@@ -454,7 +463,16 @@ public sealed class MainForm : Form
                 locked = true;
             }
 
-            var row = MerkezClient.GetTenantAsync(firmCode).GetAwaiter().GetResult();
+            Exception? tenantError = null;
+            MerkezClient.TenantRow? row = null;
+            try
+            {
+                row = MerkezClient.GetTenantAsync(firmCode).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                tenantError = ex;
+            }
             if (row is not null)
             {
                 if (!string.IsNullOrWhiteSpace(row.DisplayName))
@@ -493,10 +511,13 @@ public sealed class MainForm : Form
 
             if (rpc is null && row is null)
             {
+                var unreachable = licenseError ?? tenantError;
+                if (unreachable is not null)
+                    throw unreachable;
                 if (!quiet)
                 {
                     MessageBox.Show(
-                        $"Merkezde '{firmCode}' bulunamadi.\nKaydet ile yeni kayit + lanly.app olusur.",
+                        $"Merkez yaniti geldi ama '{firmCode}' satiri yok.\nKaydet ile yeni kayit + lanly.app olusur.",
                         "Merkez",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
@@ -559,7 +580,11 @@ public sealed class MainForm : Form
             PreviewPublicApiUrl();
             _lanlyHint.Text = "Merkez okunamadi: " + TruncUi(ex.Message, 80);
             if (!quiet)
-                MessageBox.Show("Merkez okuma: " + ex.Message, "Merkez", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(
+                    "Merkez kaydi okunamadi. Kayit silinmedi.\n\n" + ex.Message,
+                    "Merkez",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
         }
     }
 

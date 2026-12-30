@@ -142,48 +142,57 @@ public static class MerkezTenantClient
         }
     }
 
-    /// <summary>Lisans / max_users okuma (anon GET).</summary>
+    /// <summary>Lisans / max_users okuma (anon GET). Ağ hatası null değil, istisna olur.</summary>
     public static MerkezRegisterResult? TryFetchLicense(string restBase, string firmCode)
     {
         var baseUrl = FinalizeRestBase(restBase);
         var code = NormalizeMerkezCode(firmCode);
         if (code.Length < 2) return null;
 
-        try
-        {
-            using var http = CreateHttp(TimeSpan.FromSeconds(15));
-            var url =
-                $"{baseUrl}/tenant_registry?code=eq.{Uri.EscapeDataString(code)}" +
-                "&select=code,display_name,is_active,max_users,license_expiry,exfin_api_url,insight_api_url";
-            using var res = http.GetAsync(url).GetAwaiter().GetResult();
-            var text = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            if (!res.IsSuccessStatusCode) return null;
+        using var http = CreateHttp(TimeSpan.FromSeconds(15));
+        var row = FetchRegistryRow(http, baseUrl, "eq." + Uri.EscapeDataString(code))
+                  ?? FetchRegistryRow(http, baseUrl, "ilike." + Uri.EscapeDataString(IlikeExact(code)));
+        if (row is null) return null;
 
-            using var doc = JsonDocument.Parse(text);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
-                return null;
-
-            var row = doc.RootElement[0];
-            return new MerkezRegisterResult
-            {
-                Ok = true,
-                AlreadyExists = true,
-                Created = false,
-                Code = row.TryGetProperty("code", out var c) ? c.GetString() ?? code : code,
-                DisplayName = row.TryGetProperty("display_name", out var n) ? n.GetString() ?? "" : "",
-                MaxUsers = ReadInt(row, "max_users"),
-                LicenseExpiry = ReadDate(row, "license_expiry"),
-                ExfinApiUrl = FirstUrl(row),
-                IsActive = row.TryGetProperty("is_active", out var a) && a.ValueKind == JsonValueKind.True
-                    || (row.TryGetProperty("is_active", out var a2) && a2.ValueKind != JsonValueKind.False),
-                Message = "Merkez satiri okundu",
-            };
-        }
-        catch
+        var el = row.Value;
+        return new MerkezRegisterResult
         {
-            return null;
-        }
+            Ok = true,
+            AlreadyExists = true,
+            Created = false,
+            Code = el.TryGetProperty("code", out var c) ? c.GetString() ?? code : code,
+            DisplayName = el.TryGetProperty("display_name", out var n) ? n.GetString() ?? "" : "",
+            MaxUsers = ReadInt(el, "max_users"),
+            LicenseExpiry = ReadDate(el, "license_expiry"),
+            ExfinApiUrl = FirstUrl(el),
+            IsActive = el.TryGetProperty("is_active", out var a) && a.ValueKind == JsonValueKind.True
+                || (el.TryGetProperty("is_active", out var a2) && a2.ValueKind != JsonValueKind.False),
+            Message = "Merkez satiri okundu",
+        };
     }
+
+    private static JsonElement? FetchRegistryRow(HttpClient http, string baseUrl, string codeFilter)
+    {
+        var url =
+            $"{baseUrl}/tenant_registry?code={codeFilter}" +
+            "&select=code,display_name,is_active,max_users,license_expiry,exfin_api_url,insight_api_url";
+        using var res = http.GetAsync(url).GetAwaiter().GetResult();
+        var text = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        if (!res.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Merkez HTTP {(int)res.StatusCode}: {Trunc(text, 160)}");
+
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "[]" : text);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+            return null;
+        return doc.RootElement[0].Clone();
+    }
+
+    private static string IlikeExact(string code) =>
+        (code ?? "")
+            .Replace("\\", "\\\\")
+            .Replace("%", "\\%")
+            .Replace("_", "\\_")
+            .Replace("*", "\\*");
 
     private static MerkezRegisterResult ParseRpcPayload(string text, string fallbackCode, string fallbackName)
     {

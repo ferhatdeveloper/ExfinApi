@@ -275,6 +275,8 @@ public static class MerkezClient
         var code = FirmRegistry.NormalizeFirmCode(firmCode).ToLowerInvariant();
         if (code.Length < 2) return null;
 
+        Exception? last = null;
+
         // 1) Bridge (lisans kolonlari dahil)
         try
         {
@@ -292,29 +294,55 @@ public static class MerkezClient
                     return JsonSerializer.Deserialize<TenantRow>(rowEl.GetRawText(), JsonOpts);
                 }
             }
+            else if (!res.IsSuccessStatusCode)
+            {
+                last = new InvalidOperationException($"Merkez bridge HTTP {(int)res.StatusCode}");
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            // fallback PostgREST
+            last = ex;
         }
 
-        // 2) PostgREST GET (anon SELECT)
+        // 2) PostgREST GET (anon SELECT) — eq, sonra büyük/küçük harf duyarsız
         try
         {
             using var http = CreateHttp();
-            var url =
-                $"{DefaultPostgrestMerkez}/tenant_registry?code=eq.{Uri.EscapeDataString(code)}&select=*&limit=1";
-            using var res = await http.GetAsync(url, ct).ConfigureAwait(false);
-            if (!res.IsSuccessStatusCode) return null;
-            var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var rows = JsonSerializer.Deserialize<List<TenantRow>>(text, JsonOpts);
-            return rows is { Count: > 0 } ? rows[0] : null;
+            var row = await FetchTenantRowAsync(http, "eq." + Uri.EscapeDataString(code), ct).ConfigureAwait(false)
+                      ?? await FetchTenantRowAsync(http, "ilike." + Uri.EscapeDataString(IlikeExact(code)), ct)
+                          .ConfigureAwait(false);
+            return row;
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            last = ex;
         }
+
+        throw new InvalidOperationException(
+            "Merkeze ulasilamadi; kayit silinmedi. " + (last?.Message ?? "baglanti yok"),
+            last);
     }
+
+    private static async Task<TenantRow?> FetchTenantRowAsync(
+        HttpClient http,
+        string codeFilter,
+        CancellationToken ct)
+    {
+        var url = $"{DefaultPostgrestMerkez}/tenant_registry?code={codeFilter}&select=code,display_name,module,database_name,exfin_api_url,license_expiry,max_users,firm_locked,default_logo_username,logo_firm_nr,logo_period_nr,logo_db,logo_rest_api_url,is_active&limit=1";
+        using var res = await http.GetAsync(url, ct).ConfigureAwait(false);
+        var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!res.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Merkez HTTP {(int)res.StatusCode}: {Trunc(text, 160)}");
+        var rows = JsonSerializer.Deserialize<List<TenantRow>>(text, JsonOpts);
+        return rows is { Count: > 0 } ? rows[0] : null;
+    }
+
+    private static string IlikeExact(string code) =>
+        (code ?? "")
+            .Replace("\\", "\\\\")
+            .Replace("%", "\\%")
+            .Replace("_", "\\_")
+            .Replace("*", "\\*");
 
     /// <summary>
     /// Logo servis hesabi (kullanici + sifre) — kayit anahtari zorunlu.
