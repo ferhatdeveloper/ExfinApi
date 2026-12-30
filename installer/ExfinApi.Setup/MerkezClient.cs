@@ -277,7 +277,21 @@ public static class MerkezClient
 
         Exception? last = null;
 
-        // 1) Bridge (lisans kolonlari dahil)
+        // 1) Dogrudan PostgREST (eski surumlerin hizli yolu)
+        try
+        {
+            using var http = CreateHttp();
+            var row = await FetchTenantRowAsync(http, "eq." + Uri.EscapeDataString(code), ct).ConfigureAwait(false)
+                      ?? await FetchTenantRowAsync(http, "ilike." + Uri.EscapeDataString(IlikeExact(code)), ct)
+                          .ConfigureAwait(false);
+            if (row is not null) return row;
+        }
+        catch (Exception ex)
+        {
+            last = ex;
+        }
+
+        // 2) Bridge yedek
         try
         {
             var bridge = BridgeBaseUrl();
@@ -304,23 +318,13 @@ public static class MerkezClient
             last = ex;
         }
 
-        // 2) PostgREST GET (anon SELECT) — eq, sonra büyük/küçük harf duyarsız
-        try
+        if (last is not null)
         {
-            using var http = CreateHttp();
-            var row = await FetchTenantRowAsync(http, "eq." + Uri.EscapeDataString(code), ct).ConfigureAwait(false)
-                      ?? await FetchTenantRowAsync(http, "ilike." + Uri.EscapeDataString(IlikeExact(code)), ct)
-                          .ConfigureAwait(false);
-            return row;
+            throw new InvalidOperationException(
+                "Merkeze ulasilamadi; kayit silinmedi. " + last.Message,
+                last);
         }
-        catch (Exception ex)
-        {
-            last = ex;
-        }
-
-        throw new InvalidOperationException(
-            "Merkeze ulasilamadi; kayit silinmedi. " + (last?.Message ?? "baglanti yok"),
-            last);
+        return null;
     }
 
     private static async Task<TenantRow?> FetchTenantRowAsync(

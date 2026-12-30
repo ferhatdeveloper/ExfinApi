@@ -149,7 +149,7 @@ public static class MerkezTenantClient
         var code = NormalizeMerkezCode(firmCode);
         if (code.Length < 2) return null;
 
-        using var http = CreateHttp(TimeSpan.FromSeconds(15));
+        using var http = CreateHttp(TimeSpan.FromSeconds(25));
         var row = FetchRegistryRow(http, baseUrl, "eq." + Uri.EscapeDataString(code))
                   ?? FetchRegistryRow(http, baseUrl, "ilike." + Uri.EscapeDataString(IlikeExact(code)));
         if (row is null) return null;

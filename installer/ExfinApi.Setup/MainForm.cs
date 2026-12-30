@@ -55,6 +55,7 @@ public sealed class MainForm : Form
     private readonly TextBox _apiKey = new();
     private readonly TextBox _apiKeyHost = new();
     private bool _syncingApiKey;
+    private bool _apiKeyVisible = true;
     private readonly TextBox _firm = new();
     private readonly TextBox _period = new();
     private readonly CheckBox _installSvc = new();
@@ -278,13 +279,7 @@ public sealed class MainForm : Form
                 ApplyFirmIdentityLock(fromMerkez: profile.MerkezSynced);
         }
 
-        if (string.IsNullOrWhiteSpace(CurrentApiKey()))
-        {
-            var firmCodeForKey = FirmRegistry.NormalizeFirmCode(_firmCode.Text);
-            var merkezKey = firmCodeForKey.Length >= 2 ? MerkezTenantClient.TryFetchApiKey(firmCodeForKey) : null;
-            if (!string.IsNullOrWhiteSpace(merkezKey))
-                SetApiKeyBoxes(merkezKey);
-        }
+        TryFillApiKeyFromMerkez();
 
         // Yerel .env doluysa goster; bos ise Merkez doldurabilir. Kullanici yine duzenler.
         _logoUser.PlaceholderText = $"bos = {DefaultLoginCredentials.LogoUsername}";
@@ -561,12 +556,7 @@ public sealed class MainForm : Form
             if (locked || FirmRegistry.IsSetupCompleted())
                 ApplyFirmIdentityLock(fromMerkez: true);
 
-            if (string.IsNullOrWhiteSpace(CurrentApiKey()))
-            {
-                var merkezKey = MerkezTenantClient.TryFetchApiKey(firmCode);
-                if (!string.IsNullOrWhiteSpace(merkezKey))
-                    SetApiKeyBoxes(merkezKey);
-            }
+            TryFillApiKeyFromMerkez(firmCode);
 
             _lanlyHint.Text = string.IsNullOrWhiteSpace(_publicApiUrl.Text)
                 ? "Public API URL merkezden bekleniyor."
@@ -1251,7 +1241,7 @@ public sealed class MainForm : Form
 
         // Cloudflare Tunnel — ayrı grup (opt-in; web'de yok, yalnızca Setup)
         var cf = UiTheme.CreateGroup("Cloudflare Tunnel (Public IP yok)");
-        cf.Location = new Point(8, 340);
+        cf.Location = new Point(8, 348);
         cf.Size = new Size(700, 148);
         cf.BackColor = UiTheme.AccentSoft;
 
@@ -1453,9 +1443,9 @@ public sealed class MainForm : Form
         g.Location = new Point(x, y);
         g.Size = new Size(700, 148);
 
-        _apiKey.UseSystemPasswordChar = true;
-        _apiKeyHost.UseSystemPasswordChar = true;
-        AddField(g, "API_KEY", box, 28, password: true, labelWidth: 90, fieldWidth: 400);
+        ApplyApiKeyVisibility();
+        AddField(g, "API_KEY", box, 28, password: false, labelWidth: 90, fieldWidth: 400);
+        ApplyApiKeyVisibility();
 
         var btnNew = new Button { Text = "Olustur", Width = 90, Location = new Point(520, 26) };
         UiTheme.StyleSecondaryButton(btnNew);
@@ -1463,6 +1453,8 @@ public sealed class MainForm : Form
         {
             var key = NewApiKey();
             SetApiKeyBoxes(key);
+            _apiKeyVisible = true;
+            ApplyApiKeyVisibility();
         };
         g.Controls.Add(btnNew);
 
@@ -1481,12 +1473,23 @@ public sealed class MainForm : Form
         };
         g.Controls.Add(btnCopy);
 
+        var btnShow = new Button { Text = "Gizle", Width = 90, Location = new Point(520, 102) };
+        UiTheme.StyleSecondaryButton(btnShow);
+        btnShow.Click += (_, _) =>
+        {
+            _apiKeyVisible = !_apiKeyVisible;
+            ApplyApiKeyVisibility();
+            btnShow.Text = _apiKeyVisible ? "Gizle" : "Goster";
+        };
+        g.Controls.Add(btnShow);
+
         var hint = UiTheme.CreateSectionHint(
             "Olustur: yeni anahtar. Kaydet: .env + data\\host_api_key.json + merkez.\n" +
             "SERVIQ ayni anahtari merkezden okuyup host islemlerinde kullanir.",
             490);
         hint.Location = new Point(16, 72);
-        hint.Size = new Size(490, 60);
+        hint.Size = new Size(490, 64);
+        g.Size = new Size(700, 156);
         g.Controls.Add(hint);
 
         box.TextChanged += (_, _) =>
@@ -1526,6 +1529,29 @@ public sealed class MainForm : Form
         finally
         {
             _syncingApiKey = false;
+        }
+    }
+
+    private void ApplyApiKeyVisibility()
+    {
+        _apiKey.UseSystemPasswordChar = !_apiKeyVisible;
+        _apiKeyHost.UseSystemPasswordChar = !_apiKeyVisible;
+    }
+
+    private void TryFillApiKeyFromMerkez(string? firmCode = null)
+    {
+        if (!string.IsNullOrWhiteSpace(CurrentApiKey())) return;
+        var code = FirmRegistry.NormalizeFirmCode(firmCode ?? _firmCode.Text);
+        if (code.Length < 2) return;
+        try
+        {
+            var merkezKey = MerkezTenantClient.TryFetchApiKey(code);
+            if (!string.IsNullOrWhiteSpace(merkezKey))
+                SetApiKeyBoxes(merkezKey);
+        }
+        catch
+        {
+            // Yerel anahtar yoksa kullanici Olustur ile uretir.
         }
     }
 
