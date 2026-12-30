@@ -114,6 +114,14 @@ public static class UiTheme
         panel.BackColor = Surface;
     }
 
+    public static void StyleGroupBox(GroupBox group)
+    {
+        group.ForeColor = Accent;
+        group.BackColor = Color.Transparent;
+        group.Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold);
+        group.Padding = new Padding(12, 8, 12, 12);
+    }
+
     public static void StyleTabPage(TabPage page)
     {
         page.BackColor = Background;
