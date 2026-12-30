@@ -50,10 +50,45 @@ from app.clients.windows_remoteapp import (
     rdp_status,
     unpublish_remote_app,
 )
+from app.clients.windows_print import (
+    ack_job as ack_print_job,
+    ensure_printers,
+    job_pdf_path,
+    list_jobs as list_print_jobs,
+    print_status,
+)
 from app.clients.windows_user_files import (
     list_user_files,
     read_user_file,
     require_published_remote_apps,
+)
+from app.clients.host_backup import (
+    backup_overview,
+    list_host_backup_files,
+    load_plan,
+    load_state,
+    resolve_backup_download,
+    save_plan,
+    send_backup_mail,
+    start_backup_async,
+    start_gofile_link_async,
+    gofile_link_status,
+)
+from app.clients.gofile import gofile_status, save_token
+from app.clients.logo_license import (
+    overview as logo_license_overview,
+    restart_license_services,
+    save_sys_admin,
+    start_renew as start_logo_license_renew,
+)
+from app.clients.google_drive import (
+    disconnect_google,
+    ensure_drive_folder,
+    google_status,
+    list_drive_folders,
+    save_account_folder,
+    save_client,
+    start_google_login,
 )
 from app.clients.windows_inventory import (
     antivirus_status,
@@ -71,6 +106,66 @@ router = APIRouter(prefix="/api/v1/host", tags=["host-admin"])
 
 class ConfirmBody(BaseModel):
     confirm: bool = Field(False, description="Yıkıcı işlem için true zorunlu")
+
+
+class LogoSysAdminBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: Optional[str] = Field(None, max_length=256)
+
+
+class BackupDestination(BaseModel):
+    kind: str = Field("folder", description="gdrive veya folder")
+    path: str = Field("", max_length=500)
+    folder_id: str = Field("", max_length=200)
+    account: str = Field("", max_length=64)
+    enabled: bool = True
+
+
+class BackupPlanBody(BaseModel):
+    enabled: bool = False
+    include_sql: bool = True
+    include_desktop: bool = False
+    databases: list[str] = Field(default_factory=list)
+    schedule: str = Field("daily", description="off, hourly, every_6_hours, daily, weekly")
+    daily_hour: int = Field(2, ge=0, le=23)
+    keep_count: int = Field(14, ge=1, le=90)
+    destinations: list[BackupDestination] = Field(default_factory=list)
+    mail_enabled: bool = False
+    mail_on_success: bool = True
+    mail_on_failure: bool = True
+    mail_to: str = ""
+    mail_to_exfin: str = ""
+    smtp_host: str = ""
+    smtp_port: int = Field(587, ge=1, le=65535)
+    smtp_user: str = ""
+    smtp_from: str = ""
+    smtp_tls: bool = True
+    smtp_password: Optional[str] = None
+    gofile_expire_days: int = Field(7, ge=1, le=30)
+
+
+class GofileTokenBody(BaseModel):
+    token: Optional[str] = Field(None, max_length=4000)
+
+
+class BackupLinkBody(BaseModel):
+    id: str = Field(..., min_length=4, max_length=2000)
+
+
+class GoogleClientBody(BaseModel):
+    client_id: str = Field(..., min_length=8, max_length=300)
+    client_secret: Optional[str] = None
+
+
+class GoogleFolderBody(BaseModel):
+    name: str = Field("EXFIN Yedek", min_length=1, max_length=120)
+    parent_id: str = Field("root", max_length=200)
+    account: str = Field(..., min_length=1, max_length=64)
+    folder_id: str = Field("", max_length=200)
+
+
+class GoogleAccountBody(BaseModel):
+    account: str = Field(..., min_length=1, max_length=64)
 
 
 class RestartBody(BaseModel):
@@ -107,6 +202,7 @@ class BrowserRdpBody(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     mode: str = Field("desktop", description="desktop veya remoteapp")
     alias: str = Field("", max_length=64)
+    password: Optional[str] = Field(None, max_length=256)
 
 
 def _server_identity(actor: Optional[str] = None) -> dict[str, Any]:
@@ -328,12 +424,312 @@ async def get_antivirus(
         raise
 
 
+@router.get("/logo-license")
+async def get_logo_license(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(logo_license_overview(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.put("/logo-license/credentials")
+async def put_logo_license_credentials(
+    body: LogoSysAdminBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        saved = save_sys_admin(body.username, body.password)
+        logger.info(
+            "host_admin logo sys credentials saved actor=%s has_password=%s",
+            identity.get("sub"),
+            saved.get("has_password"),
+        )
+        return _with_server({"ok": True, "credentials": saved}, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/logo-license/renew")
+async def post_logo_license_renew(
+    body: ConfirmBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Lisans yenileme")
+    try:
+        result = start_logo_license_renew()
+        logger.warning("host_admin logo license renew actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/logo-license/restart-services")
+async def post_logo_license_restart_services(
+    body: ConfirmBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Lisans servislerini yeniden başlatma")
+    try:
+        result = restart_license_services()
+        logger.warning(
+            "host_admin logo license services restart actor=%s count=%s",
+            identity.get("sub"),
+            len(result.get("restarted") or []),
+        )
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
 @router.get("/backups")
 async def get_backups(
     identity: dict = Depends(require_host_admin),
 ) -> dict[str, Any]:
     try:
-        return _with_server(backup_status(), identity)
+        payload = backup_status()
+    except HostAdminError:
+        payload = {
+            "ok": True,
+            "product_name": None,
+            "detail": "Windows Server Backup özeti okunamadı.",
+            "jobs": [],
+        }
+    try:
+        overview = backup_overview()
+        payload["plan"] = overview.get("plan")
+        payload["state"] = overview.get("state")
+        payload["host_backup"] = True
+    except Exception:
+        payload["host_backup"] = False
+    try:
+        payload["files"] = list_host_backup_files().get("files") or []
+    except Exception:
+        payload["files"] = []
+    return _with_server(payload, identity)
+
+
+@router.get("/backup/files")
+async def get_backup_files(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(list_host_backup_files(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/files/download")
+async def get_backup_file_download(
+    id: str = Query(..., min_length=4, max_length=2000),
+    identity: dict = Depends(require_host_admin),
+) -> FileResponse:
+    try:
+        info = resolve_backup_download(id)
+        logger.info(
+            "host_admin backup download name=%s source=%s actor=%s",
+            info.get("name"),
+            info.get("source"),
+            identity.get("sub"),
+        )
+        return FileResponse(
+            info["path"],
+            filename=str(info["name"]),
+            media_type="application/octet-stream",
+        )
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/files/link")
+async def post_backup_file_link(
+    body: BackupLinkBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        result = start_gofile_link_async(body.id)
+        logger.info(
+            "host_admin backup gofile link running=%s actor=%s",
+            result.get("running"),
+            identity.get("sub"),
+        )
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/files/link")
+async def get_backup_file_link(
+    id: str = Query(..., min_length=4, max_length=2000),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(gofile_link_status(id), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/gofile")
+async def get_backup_gofile(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    return _with_server(gofile_status(), identity)
+
+
+@router.put("/backup/gofile")
+async def put_backup_gofile(
+    body: GofileTokenBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    save_token(body.token)
+    logger.info("host_admin gofile token saved actor=%s", identity.get("sub"))
+    return _with_server(gofile_status(), identity)
+
+
+@router.get("/backup/plan")
+async def get_backup_plan(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    return _with_server(backup_overview(), identity)
+
+
+@router.put("/backup/plan")
+async def put_backup_plan(
+    body: BackupPlanBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    plan = save_plan(body.model_dump())
+    logger.info(
+        "host_admin backup plan saved enabled=%s schedule=%s actor=%s",
+        plan.get("enabled"),
+        plan.get("schedule"),
+        identity.get("sub"),
+    )
+    return _with_server({"ok": True, "plan": plan}, identity)
+
+
+@router.post("/backup/run")
+async def post_backup_run(
+    body: ConfirmBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Yedekleme")
+    try:
+        result = start_backup_async(manual=True)
+        logger.warning("host_admin backup run actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/mail/test")
+async def post_backup_mail_test(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        plan = load_plan()
+        state = load_state()
+        result = send_backup_mail(
+            ok=state.get("last_ok") is not False,
+            plan=plan,
+            state=state,
+            force=True,
+        )
+        logger.info("host_admin backup mail test actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/google")
+async def get_backup_google(
+    account: Optional[str] = Query(None),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(google_status(account), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.put("/backup/google/client")
+async def put_backup_google_client(
+    body: GoogleClientBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        result = save_client(client_id=body.client_id, client_secret=body.client_secret)
+        logger.info("host_admin google client saved actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/google/start")
+async def post_backup_google_start(
+    body: GoogleAccountBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        result = start_google_login(body.account)
+        logger.info("host_admin google login start account=%s actor=%s", body.account, identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/google/disconnect")
+async def post_backup_google_disconnect(
+    body: GoogleAccountBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        result = disconnect_google(body.account)
+        logger.info("host_admin google disconnect account=%s actor=%s", body.account, identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/google/folders")
+async def get_backup_google_folders(
+    account: str = Query(..., min_length=1),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server({"ok": True, "account": account, "folders": list_drive_folders(account)}, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/google/folder")
+async def post_backup_google_folder(
+    body: GoogleFolderBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        if body.folder_id:
+            status = save_account_folder(body.account, body.folder_id, body.name)
+            return _with_server({"ok": True, "folder": {"id": body.folder_id, "name": body.name}, "google": status}, identity)
+        folder = ensure_drive_folder(body.name, body.parent_id or "root", body.account)
+        save_account_folder(body.account, folder["id"], folder["name"])
+        return _with_server({"ok": True, "folder": folder}, identity)
     except HostAdminError as e:
         _raise_host(e)
         raise
@@ -581,12 +977,23 @@ async def post_browser_rdp_session(
             if match is None:
                 raise HostAdminError(f"RemoteApp bulunamadı: {alias}", status_code=404)
             remoteapp_name = str(match.get("name") or alias)
+        password = (body.password or "").strip()
+        from app.clients.windows_passwords import load_windows_password, save_windows_password
+
+        if password:
+            try:
+                save_windows_password(username, password)
+            except Exception:
+                pass
+        else:
+            password = load_windows_password(username)
         grant = create_session(
             username=username,
             mode=mode,
             destination=str(status.get("destination") or "127.0.0.1:3389"),
             alias=alias,
             remoteapp_name=remoteapp_name,
+            password=password,
         )
         base = _public_base(request)
         logger.info(
@@ -666,6 +1073,65 @@ async def get_user_file_download(
             filename=str(info["name"]),
             media_type="application/octet-stream",
         )
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/print")
+async def get_print_status(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    try:
+        return _with_server(print_status(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/print/ensure")
+async def post_print_ensure(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    try:
+        return _with_server(ensure_printers(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/print/jobs")
+async def get_print_jobs(
+    username: str = Query(""),
+    status: str = Query("pending"),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(list_print_jobs(username=username, status=status), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/print/jobs/{job_id}/download")
+async def get_print_job_download(
+    job_id: str = Path(..., min_length=8, max_length=32),
+    username: str = Query(""),
+    identity: dict = Depends(require_host_admin),
+) -> FileResponse:
+    try:
+        path = job_pdf_path(job_id, username=username)
+        logger.info("host_admin print download job=%s actor=%s", job_id, identity.get("sub"))
+        return FileResponse(path, filename=f"{job_id}.pdf", media_type="application/pdf")
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/print/jobs/{job_id}/ack")
+async def post_print_job_ack(
+    job_id: str = Path(..., min_length=8, max_length=32),
+    username: str = Query(""),
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(ack_print_job(job_id, username=username), identity)
     except HostAdminError as e:
         _raise_host(e)
         raise

@@ -1,8 +1,9 @@
-"""RabbitMQ report job consumer entry (shared by run.py --worker and scripts/rabbit_worker.py)."""
+"""RabbitMQ report + host backup consumer (run.py --worker and scripts/rabbit_worker.py)."""
 
 from __future__ import annotations
 
 import logging
+import threading
 
 from app.config import get_settings
 from app.logging_config import setup_logging
@@ -27,6 +28,39 @@ def handle_job(payload: dict) -> None:
     logger.info("report job stub done job_id=%s (no-op)", job_id)
 
 
+def handle_host_job(payload: dict) -> None:
+    """SQL/masaüstü yedek işi. Uzun sürer; API sürecini bloklamaz."""
+    kind = str(payload.get("type") or "")
+    job_id = payload.get("job_id")
+    if kind == "gofile_link":
+        from app.clients.host_backup import run_gofile_link
+
+        file_id = str(payload.get("file_id") or "")
+        logger.info("gofile link job start job_id=%s", job_id)
+        try:
+            result = run_gofile_link(file_id)
+            logger.info("gofile link job done job_id=%s ok=%s", job_id, result.get("ok"))
+        except Exception as exc:
+            logger.warning("gofile link job failed job_id=%s error=%s", job_id, str(exc)[:240])
+        return
+    if kind != "host_backup":
+        logger.info("host job ignored type=%s job_id=%s", kind or "-", job_id)
+        return
+    from app.clients.host_backup import run_backup
+
+    logger.info("host backup job start job_id=%s manual=%s", job_id, payload.get("manual"))
+    try:
+        result = run_backup(manual=bool(payload.get("manual")))
+        logger.info(
+            "host backup job done job_id=%s ok=%s files=%s",
+            job_id,
+            result.get("ok"),
+            len(result.get("files") or []),
+        )
+    except Exception as exc:
+        logger.warning("host backup job failed job_id=%s error=%s", job_id, str(exc)[:240])
+
+
 def main() -> int:
     settings = get_settings()
     setup_logging(settings.log_level)
@@ -38,11 +72,19 @@ def main() -> int:
     if not st.get("reachable"):
         logger.error("RabbitMQ erişilemiyor: %s", st.get("last_error"))
         return 2
+    backup_queue = (getattr(settings, "rabbitmq_backup_queue", "") or "").strip() or "exfin.host.backup"
     logger.info(
-        "worker start queue=%s host=%s",
+        "worker start report_queue=%s backup_queue=%s host=%s",
         st.get("report_queue"),
+        backup_queue,
         st.get("url_host"),
     )
+    backup_thread = threading.Thread(
+        target=lambda: client.consume_forever(handle_host_job, queue=backup_queue),
+        name="exfin-backup-consumer",
+        daemon=True,
+    )
+    backup_thread.start()
     try:
         client.consume_forever(handle_job)
     except KeyboardInterrupt:

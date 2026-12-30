@@ -33,6 +33,7 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 _STATIC_FILES = {
     "client.js": "text/javascript; charset=utf-8",
     "input.js": "text/javascript; charset=utf-8",
+    "brand/serveria-app-icon.png": "image/png",
     "vendor/rdp_client.js": "text/javascript; charset=utf-8",
     "vendor/rdp_client_bg.wasm": "application/wasm",
     "vendor/IRONRDP-WASM-LICENSE": "text/plain; charset=utf-8",
@@ -64,6 +65,7 @@ async def rdp_bootstrap(authorization: Optional[str] = Header(default=None)) -> 
     grant = peek_session(token)
     if grant is None:
         raise HTTPException(status_code=401, detail="Oturum izni geçersiz veya süresi dolmuş")
+    password = str(grant.get("password") or "")
     return {
         "ok": True,
         "username": grant["username"],
@@ -72,6 +74,8 @@ async def rdp_bootstrap(authorization: Optional[str] = Header(default=None)) -> 
         "remoteapp_name": grant.get("remoteapp_name") or "",
         "destination": grant["destination"],
         "expires_at": grant["expires_at"],
+        "auto_login": bool(password),
+        "password": password,
     }
 
 

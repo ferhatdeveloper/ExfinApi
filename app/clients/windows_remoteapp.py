@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
+import urllib.request
 from typing import Any, Optional
 
 from app.clients.windows_host import HostAdminError, _require_windows, is_windows
@@ -82,13 +84,43 @@ def _reg_sz(key: Any, name: str, default: str = "") -> str:
         return default
 
 
+_PUBLIC_IP_CACHE: dict[str, Any] = {"ip": None, "at": 0.0}
+
+
+def public_ipv4() -> str | None:
+    now = time.time()
+    cached = _PUBLIC_IP_CACHE.get("ip")
+    cached_at = float(_PUBLIC_IP_CACHE.get("at") or 0)
+    if cached and now - cached_at < 300:
+        return str(cached)
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "ExfinApi"})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                ip = (resp.read() or b"").decode("utf-8", "ignore").strip()
+            if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+                _PUBLIC_IP_CACHE["ip"] = ip
+                _PUBLIC_IP_CACHE["at"] = now
+                return ip
+        except Exception:
+            continue
+    return str(cached) if cached else None
+
+
 def rdp_status() -> dict[str, Any]:
+    public_port_raw = (os.environ.get("EXFIN_RDP_PUBLIC_PORT") or "").strip()
+    public_port = int(public_port_raw) if public_port_raw.isdigit() else None
+    if public_port is not None and not (1 <= public_port <= 65535):
+        public_port = None
+    public_ip = public_ipv4()
     if not is_windows():
         return {
             "ok": False,
             "windows": False,
             "enabled": False,
             "port": 3389,
+            "public_port": public_port,
+            "public_ip": public_ip,
             "nla": None,
             "error": "RDP durumu yalnızca Windows API sunucusunda okunur",
         }
@@ -96,14 +128,18 @@ def rdp_status() -> dict[str, Any]:
     port = _reg_dword(_RDP_TCP, "PortNumber", 3389) or 3389
     nla = _reg_dword(_RDP_TCP, "UserAuthentication", None)
     enabled = deny == 0
+    connect_port = int(public_port or port)
     return {
         "ok": True,
         "windows": True,
         "enabled": enabled,
         "deny_connections": deny,
         "port": int(port),
+        "public_port": public_port,
+        "public_ip": public_ip,
         "nla": None if nla is None else bool(nla),
         "destination": f"127.0.0.1:{int(port)}",
+        "connect": None if not public_ip else f"{public_ip}:{connect_port}",
     }
 
 

@@ -11,6 +11,7 @@ import { setupInputHandlers } from './input.js';
 const loginEl = document.getElementById('login');
 const stageEl = document.getElementById('stage');
 const statusEl = document.getElementById('status');
+const sessionStatusEl = document.getElementById('sessionStatus');
 const titleEl = document.getElementById('title');
 const errorEl = document.getElementById('error');
 const usernameEl = document.getElementById('username');
@@ -18,30 +19,81 @@ const passwordEl = document.getElementById('password');
 const connectBtn = document.getElementById('connectBtn');
 const disconnectBtn = document.getElementById('disconnectBtn');
 const fullBtn = document.getElementById('fullBtn');
+const togglePass = document.getElementById('togglePass');
 const canvas = document.getElementById('rdp');
+const loginHint = document.getElementById('loginHint');
 
 let session = null;
 let grant = null;
 
-function tokenFromHash() {
+function hashParams() {
   const raw = (location.hash || '').replace(/^#/, '');
-  const params = new URLSearchParams(raw);
-  return (params.get('t') || '').trim();
+  return new URLSearchParams(raw);
+}
+
+function tokenFromHash() {
+  return (hashParams().get('t') || '').trim();
+}
+
+function gatewayBase() {
+  return (hashParams().get('h') || '').trim().replace(/\/$/, '');
+}
+
+function localProxy() {
+  return location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+}
+
+function apiUrl(path) {
+  if (localProxy()) return path;
+  const base = gatewayBase();
+  return base ? `${base}${path}` : path;
+}
+
+function authHeaders(token) {
+  const headers = { Authorization: `Bearer ${token}` };
+  const base = gatewayBase();
+  if (localProxy() && base) headers['X-Serveria-Gateway'] = base;
+  return headers;
+}
+
+function wsProxyUrl() {
+  const base = gatewayBase();
+  if (localProxy()) {
+    const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const suffix = base ? `?h=${encodeURIComponent(base)}` : '';
+    return `${wsProtocol}//${location.host}/rdp/ws${suffix}`;
+  }
+  if (base) {
+    return `${base.replace(/^http/i, 'ws')}/rdp/ws`;
+  }
+  const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProtocol}//${location.host}/rdp/ws`;
 }
 
 function setStatus(text) {
   statusEl.textContent = text;
+  if (sessionStatusEl) sessionStatusEl.textContent = text;
+}
+
+function showAuth() {
+  document.body.classList.add('auth');
+  document.body.classList.remove('session');
+}
+
+function showSession() {
+  document.body.classList.remove('auth');
+  document.body.classList.add('session');
 }
 
 async function loadGrant() {
   const token = tokenFromHash();
   if (!token) {
-    errorEl.textContent = 'Oturum izni yok. SERVIQ üzerinden Web bağlantısı başlatın.';
+    errorEl.textContent = 'Oturum izni yok. Serveria üzerinden Web bağlantısı başlatın.';
     connectBtn.disabled = true;
     return;
   }
-  const res = await fetch('/rdp/bootstrap', {
-    headers: { Authorization: `Bearer ${token}` },
+  const res = await fetch(apiUrl('/rdp/bootstrap'), {
+    headers: authHeaders(token),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -55,6 +107,14 @@ async function loadGrant() {
     ? `RemoteApp · ${body.remoteapp_name || body.alias || ''}`
     : 'Masaüstü';
   titleEl.textContent = `${label} · ${body.username || ''}`;
+  if (body.auto_login && body.password) {
+    passwordEl.value = body.password;
+    loginHint.textContent = 'Kayıtlı şifre ile bağlanıyor...';
+    connectBtn.disabled = true;
+    connectBtn.textContent = 'Bağlanıyor';
+    setStatus('Kayıtlı şifre ile bağlanıyor...');
+    await connect();
+  }
 }
 
 async function connect() {
@@ -66,16 +126,16 @@ async function connect() {
     return;
   }
   connectBtn.disabled = true;
+  connectBtn.textContent = 'Bağlanıyor';
   setStatus('Bağlanıyor...');
   try {
     await init();
     setup('error');
-    const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const builder = new SessionBuilder();
     builder.username(usernameEl.value.trim());
     builder.password(password);
     builder.destination(grant.destination);
-    builder.proxyAddress(`${wsProtocol}//${location.host}/rdp/ws`);
+    builder.proxyAddress(wsProxyUrl());
     builder.authToken(grant.token);
     builder.desktopSize(new DesktopSize(1280, 720));
     builder.renderCanvas(canvas);
@@ -89,8 +149,7 @@ async function connect() {
     const size = session.desktopSize();
     canvas.width = size.width;
     canvas.height = size.height;
-    loginEl.style.display = 'none';
-    stageEl.style.display = 'block';
+    showSession();
     disconnectBtn.disabled = false;
     canvas.focus();
     setupInputHandlers(canvas, session, { DeviceEvent, InputTransaction });
@@ -105,7 +164,9 @@ async function connect() {
   } catch (err) {
     errorEl.textContent = `${err}`;
     setStatus('Bağlantı kurulamadı');
+    showAuth();
     connectBtn.disabled = false;
+    connectBtn.textContent = 'Bağlan';
   }
 }
 
@@ -127,6 +188,15 @@ fullBtn.addEventListener('click', () => {
 connectBtn.addEventListener('click', connect);
 passwordEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') connect();
+});
+togglePass.addEventListener('click', () => {
+  const hidden = passwordEl.type === 'password';
+  passwordEl.type = hidden ? 'text' : 'password';
+  togglePass.setAttribute('aria-label', hidden ? 'Şifreyi gizle' : 'Şifreyi göster');
+});
+loginEl.addEventListener('submit', (e) => {
+  e.preventDefault();
+  connect();
 });
 
 loadGrant().catch((err) => {

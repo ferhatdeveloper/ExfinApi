@@ -62,7 +62,7 @@ public sealed partial class HostAdminForm : Form
 
         var header = UiTheme.CreateHeader(
             "Windows sunucu yonetimi",
-            "Oturum, servis, programlar, Windows App eklentileri. Admin kimligi zorunlu.",
+            "Oturum, servis, programlar, eklentiler ve yedekleme. Admin kimligi zorunlu.",
             ClientSize.Width);
 
         _tabs.Dock = DockStyle.Fill;
@@ -72,11 +72,17 @@ public sealed partial class HostAdminForm : Form
         _tabs.TabPages.Add(BuildPerfTab());
         _tabs.TabPages.Add(BuildProgramTab());
         _tabs.TabPages.Add(BuildAddonsTab());
+        _tabs.TabPages.Add(BuildBackupTab());
+        _tabs.TabPages.Add(BuildLicenseTab());
         _tabs.TabPages.Add(BuildMaintainTab());
         _tabs.SelectedIndexChanged += async (_, _) =>
         {
             if (_tabs.SelectedTab?.Text == "Eklentiler")
                 await RefreshAddonsAsync().ConfigureAwait(true);
+            if (_tabs.SelectedTab?.Text == "Yedekleme")
+                await RefreshBackupAsync().ConfigureAwait(true);
+            if (_tabs.SelectedTab?.Text == "Lisans")
+                await RefreshLicenseAsync().ConfigureAwait(true);
         };
 
         var footer = UiTheme.CreateFooter(64);
@@ -110,6 +116,8 @@ public sealed partial class HostAdminForm : Form
             }
             if (_tabs.SelectedTab?.Text == "Eklentiler")
                 await RefreshAddonsAsync().ConfigureAwait(true);
+            if (_tabs.SelectedTab?.Text == "Yedekleme")
+                await RefreshBackupAsync().ConfigureAwait(true);
         };
     }
 

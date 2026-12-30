@@ -97,7 +97,7 @@ public static class MerkezTenantClient
             ["p_code"] = code,
             ["p_display_name"] = name,
             ["p_exfin_api_url"] = string.IsNullOrWhiteSpace(exfinApiUrl) ? null : exfinApiUrl.Trim(),
-            ["p_notes"] = string.IsNullOrWhiteSpace(notes) ? "EXFIN Insight Setup" : notes.Trim(),
+            ["p_notes"] = string.IsNullOrWhiteSpace(notes) ? "EXFIN API Setup" : notes.Trim(),
             ["p_register_token"] = token,
         };
 

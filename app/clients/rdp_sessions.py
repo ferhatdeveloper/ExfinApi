@@ -1,4 +1,4 @@
-"""Kısa ömürlü tarayıcı RDP oturum izinleri. Parola tutulmaz."""
+"""Kısa ömürlü tarayıcı RDP oturum izinleri. Parola yalnızca bellekte tutulur."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ def create_session(
     destination: str,
     alias: str = "",
     remoteapp_name: str = "",
+    password: str = "",
 ) -> dict[str, Any]:
     token = secrets.token_urlsafe(32)
     now = time.time()
@@ -36,6 +37,7 @@ def create_session(
         "alias": alias,
         "remoteapp_name": remoteapp_name,
         "destination": destination,
+        "password": password or "",
         "expires_at": now + TTL_SEC,
         "used": False,
     }

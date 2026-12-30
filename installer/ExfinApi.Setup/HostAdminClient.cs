@@ -106,6 +106,35 @@ public static class HostAdminClient
         }
     }
 
+    public static async Task<(bool Ok, byte[] Bytes, string Error, int Status)> DownloadAsync(
+        Auth auth,
+        string path,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(auth.Bearer) && string.IsNullOrWhiteSpace(auth.ApiKey))
+            return (false, Array.Empty<byte>(), "Admin JWT veya API_KEY yok. Once ADMIN ile giris yapin.", 401);
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+            if (!string.IsNullOrWhiteSpace(auth.Bearer))
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth.Bearer);
+            if (!string.IsNullOrWhiteSpace(auth.ApiKey))
+                http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", auth.ApiKey);
+            using var resp = await http.GetAsync(auth.BaseUrl.TrimEnd('/') + path, ct).ConfigureAwait(false);
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var text = System.Text.Encoding.UTF8.GetString(bytes);
+                return (false, Array.Empty<byte>(), ErrorMessage(text, (int)resp.StatusCode), (int)resp.StatusCode);
+            }
+            return (true, bytes, "", (int)resp.StatusCode);
+        }
+        catch (Exception ex)
+        {
+            return (false, Array.Empty<byte>(), ex.Message, 0);
+        }
+    }
+
     public static string ErrorMessage(string body, int status)
     {
         try

@@ -96,6 +96,22 @@ class Settings(BaseSettings):
         default="exfin.report.jobs",
         validation_alias=AliasChoices("RABBITMQ_REPORT_QUEUE", "EXFIN_RABBITMQ_REPORT_QUEUE"),
     )
+    rabbitmq_backup_queue: str = Field(
+        default="exfin.host.backup",
+        validation_alias=AliasChoices("RABBITMQ_BACKUP_QUEUE", "EXFIN_RABBITMQ_BACKUP_QUEUE"),
+    )
+    google_drive_client_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("GOOGLE_DRIVE_CLIENT_ID", "EXFIN_GOOGLE_DRIVE_CLIENT_ID"),
+    )
+    google_drive_client_secret: str = Field(
+        default="",
+        validation_alias=AliasChoices("GOOGLE_DRIVE_CLIENT_SECRET", "EXFIN_GOOGLE_DRIVE_CLIENT_SECRET"),
+    )
+    gofile_api_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("GOFILE_API_TOKEN", "EXFIN_GOFILE_API_TOKEN"),
+    )
 
     # Realtime: SSE + cache invalidation (no local ERP/SQLite mirror)
     realtime_heartbeat_sec: int = 15

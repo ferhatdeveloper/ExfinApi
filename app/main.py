@@ -189,14 +189,42 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.warning("queries github interval sync failed: %s", e)
 
+    async def _backup_loop() -> None:
+        while not stop_bg.is_set():
+            try:
+                from app.clients.host_backup import tick_scheduled_backup
+
+                await asyncio.to_thread(tick_scheduled_backup)
+            except Exception as e:
+                logger.warning("scheduled backup tick failed: %s", e)
+            try:
+                await asyncio.wait_for(stop_bg.wait(), timeout=60)
+                break
+            except asyncio.TimeoutError:
+                pass
+
     recycle_task = asyncio.create_task(_object_recycle_loop())
     github_task = asyncio.create_task(_github_sync_loop())
     lanly_task = asyncio.create_task(_lanly_publish_loop())
+    backup_task = asyncio.create_task(_backup_loop())
+    try:
+        from app.clients.windows_print import start_print_watcher
+
+        start_print_watcher()
+    except Exception as e:
+        logger.warning("print watcher start failed: %s", e)
     yield
     stop_bg.set()
+    try:
+        from app.clients.windows_print import stop_print_watcher
+
+        stop_print_watcher()
+    except Exception:
+        pass
     recycle_task.cancel()
     github_task.cancel()
     lanly_task.cancel()
+    backup_task.cancel()
     await poller.stop()
     await logo.stop()
     logger.info("exfin-api stopped")

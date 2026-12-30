@@ -29,7 +29,7 @@ public sealed class LoginForm : Form
 
     public LoginForm()
     {
-        Text = "EXFIN Insight — Giris";
+        Text = "EXFIN API — Giris";
         Size = new Size(860, 500);
         MinimumSize = new Size(820, 460);
         StartPosition = FormStartPosition.CenterScreen;

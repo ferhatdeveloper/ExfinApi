@@ -53,7 +53,7 @@ class RabbitMQClient:
             return not self._last_error
         return bool(self._last_reachable)
 
-    def _open(self):
+    def _open(self, queue: Optional[str] = None):
         import pika  # type: ignore
 
         params = pika.URLParameters(self._url)
@@ -62,7 +62,8 @@ class RabbitMQClient:
         params.blocked_connection_timeout = 3
         conn = pika.BlockingConnection(params)
         ch = conn.channel()
-        ch.queue_declare(queue=self._queue, durable=True)
+        q = (queue or self._queue).strip() or self._queue
+        ch.queue_declare(queue=q, durable=True)
         return conn, ch
 
     def ping(self, *, force: bool = False) -> bool:
@@ -142,7 +143,7 @@ class RabbitMQClient:
             try:
                 import pika  # type: ignore
 
-                conn, ch = self._open()
+                conn, ch = self._open(q)
                 try:
                     props = pika.BasicProperties(
                         content_type="application/json",
@@ -266,6 +267,91 @@ class RabbitMQClient:
             ),
             "payload": payload,
         }
+
+    def consumer_count(self, queue: str) -> int:
+        """Kuyruktaki tüketici sayısı. Kapalı veya hata → 0."""
+        if not self._url:
+            return 0
+        q = (queue or "").strip()
+        if not q:
+            return 0
+        try:
+            import pika  # type: ignore
+
+            params = pika.URLParameters(self._url)
+            params.socket_timeout = 3
+            params.blocked_connection_timeout = 3
+            conn = pika.BlockingConnection(params)
+            try:
+                ch = conn.channel()
+                declared = ch.queue_declare(queue=q, durable=True)
+                return int(getattr(declared.method, "consumer_count", 0) or 0)
+            finally:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as e:  # noqa: BLE001
+            self._last_error = str(e)
+            logger.warning("RabbitMQ consumer_count failed: %s", e)
+            return 0
+
+    def enqueue_host_job(self, extra: Optional[dict[str, Any]] = None, *, queue: Optional[str] = None) -> dict[str, Any]:
+        """Uzun host işini yedek kuyruğuna koy. Worker yoksa queued=false."""
+        job_id = str(uuid.uuid4())
+        q = (queue or "").strip() or (
+            getattr(self.settings, "rabbitmq_backup_queue", "") or ""
+        ).strip() or "exfin.host.backup"
+        payload: dict[str, Any] = {
+            "job_id": job_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if extra:
+            payload.update(extra)
+        payload.setdefault("type", "host_backup")
+        if not self._url:
+            return {
+                "job_id": job_id,
+                "queued": False,
+                "rabbitmq": "disabled",
+                "queue": q,
+                "message": "RABBITMQ_URL boş — iş yerel iş parçacığında çalışır",
+            }
+        consumers = self.consumer_count(q)
+        if consumers < 1:
+            return {
+                "job_id": job_id,
+                "queued": False,
+                "rabbitmq": "no_consumer",
+                "queue": q,
+                "message": "ExfinApiWorker yok — iş yerel iş parçacığında çalışır",
+            }
+        ok = self.publish_json(payload, queue=q)
+        return {
+            "job_id": job_id,
+            "queued": ok,
+            "rabbitmq": "enabled" if ok else "unreachable",
+            "queue": q,
+            "consumers": consumers,
+            "message": (
+                "İş RabbitMQ kuyruğuna alındı"
+                if ok
+                else "RabbitMQ’ya yazılamadı — iş yerel iş parçacığında çalışır"
+            ),
+        }
+
+    def enqueue_host_backup(self, *, manual: bool = False, queue: Optional[str] = None) -> dict[str, Any]:
+        """Uzun SQL/masaüstü yedeğini ayrı kuyruğa koy. Worker yoksa queued=false."""
+        result = self.enqueue_host_job({"type": "host_backup", "manual": bool(manual)}, queue=queue)
+        if result.get("queued"):
+            result["message"] = "Yedekleme RabbitMQ kuyruğuna alındı"
+        elif result.get("rabbitmq") == "disabled":
+            result["message"] = "RABBITMQ_URL boş — yedek yerel iş parçacığında çalışır"
+        elif result.get("rabbitmq") == "no_consumer":
+            result["message"] = "ExfinApiWorker yok — yedek yerel iş parçacığında çalışır"
+        elif not result.get("queued"):
+            result["message"] = "RabbitMQ’ya yazılamadı — yedek yerel iş parçacığında çalışır"
+        return result
 
     def consume_forever(
         self,

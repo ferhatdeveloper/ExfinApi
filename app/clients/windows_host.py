@@ -313,6 +313,12 @@ def set_local_password(username: str, new_password: str) -> dict[str, Any]:
         raise HostAdminError("Yeni şifre geçersiz karakter içeriyor.")
     local_name = name.split("\\")[-1]
     _net_user_set_password(local_name, pwd)
+    try:
+        from app.clients.windows_passwords import save_windows_password
+
+        save_windows_password(local_name, pwd)
+    except Exception as exc:
+        logger.warning("windows password store failed user=%s error=%s", local_name, str(exc)[:160])
     logger.info("host password changed user=%s", local_name)
     return {
         "ok": True,

@@ -327,7 +327,16 @@ Kimlik: her host için ayrı admin JWT veya o sunucunun `API_KEY` değeri. Norma
 | GET | `/api/v1/host/events` | System/Application olayları (`limit`, `log`; Security ayrıca) |
 | GET | `/api/v1/host/antivirus` | Microsoft Defender durumu (kapatma yok) |
 | GET | `/api/v1/host/backups` | Windows Server Backup özeti; yoksa boş adaptör |
+| GET | `/api/v1/host/logo-license` | SYS yolu, kayıtlı yönetici (şifresiz), son yenileme sonucu |
+| PUT | `/api/v1/host/logo-license/credentials` | SYS yönetici kullanıcı/şifre (şifre yanıtta yok) |
+| POST | `/api/v1/host/logo-license/renew` | Lisans yenile (`confirm=true`); iş arka planda, sonuç GET ile okunur |
+| POST | `/api/v1/host/logo-license/restart-services` | Yenileme sonrası lisans/ürün servislerini yeniden başlat (`confirm=true`) |
 | GET | `/api/v1/host/network` | Adaptör, DNS, ağ geçidi (yapılandırma değişmez) |
+| GET | `/api/v1/host/print` | Serveria A4 / Serveria Etiket sanal yazıcı durumu |
+| POST | `/api/v1/host/print/ensure` | Sanal yazıcıları kurar veya onarır |
+| GET | `/api/v1/host/print/jobs` | Bekleyen yazdırma işleri (`username`, `status`) |
+| GET | `/api/v1/host/print/jobs/{id}/download` | İş PDF |
+| POST | `/api/v1/host/print/jobs/{id}/ack` | İş basıldı, kuyruktan düşer |
 
 `ExfinApi` / `ExfinInsightApi` stop/restart HTTP yanıtından sonra gecikmeli uygulanır. `ExfinApiWorker` ve `ExfinCloudflared` normal restart edilir. Kritik OS servisleri ek onay ister.
 

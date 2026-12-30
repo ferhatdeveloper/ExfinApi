@@ -18,6 +18,8 @@ public sealed class MainForm : Form
     private readonly TextBox _firmCode = new();
     private readonly TextBox _logoUser = new();
     private readonly TextBox _logoPass = new();
+    private readonly TextBox _sysUser = new();
+    private readonly TextBox _sysPass = new();
     private readonly TextBox _licenseExpiry = new();
     private readonly TextBox _maxUsers = new();
     private readonly TextBox _publicApiUrl = new();
@@ -98,6 +100,7 @@ public sealed class MainForm : Form
         tabs.TabPages.Add(BuildOptionalTab());
         tabs.TabPages.Add(BuildHostTab());
         tabs.TabPages.Add(BuildAddonsTab());
+        tabs.TabPages.Add(BuildBackupTab());
 
         var footer = UiTheme.CreateFooter(80);
         _status.AutoSize = false;
@@ -169,6 +172,9 @@ public sealed class MainForm : Form
         // Logo kimlik alanlari bos acilir; Object aciksa zorunlu, degilse varsayilan auth
         _logoUser.Text = "";
         _logoPass.Text = "";
+        _sysUser.Text = "";
+        _sysPass.Text = "";
+        _sysPass.UseSystemPasswordChar = true;
         SyncLogoCredentialsHint();
         _mssqlHost.Text = "";
         _mssqlPort.Text = "1433";
@@ -260,6 +266,7 @@ public sealed class MainForm : Form
     private void LoadExisting()
     {
         LoadEnvIntoForm();
+        LoadSysAdminIntoForm();
 
         var profile = FirmRegistry.LoadProfile();
         if (profile is not null)
@@ -412,6 +419,7 @@ public sealed class MainForm : Form
         SetNumericFromEnv(_dataSyncMinutes, "DATA_SYNC_INTERVAL_MINUTES", 0, 1440, 15);
         SetNumericFromEnv(_queryCacheTtlSec, "QUERY_CACHE_TTL_SEC", 0, 86400, 300);
         SetNumericFromEnv(_githubSyncMinutes, "QUERIES_GITHUB_SYNC_INTERVAL_MINUTES", 0, 1440, 0);
+        LoadSysAdminIntoForm();
         SyncObjectWriteCheckbox();
         var pub = TryReadEnvValue("PUBLIC_API_URL")
                   ?? TryReadEnvValue("EXFIN_PUBLIC_API_URL")
@@ -696,6 +704,87 @@ public sealed class MainForm : Form
         return null;
     }
 
+    private static string SysAdminPath =>
+        Path.Combine(ServiceHelper.InstallDir, "data", "logo_sys_admin.json");
+
+    private void LoadSysAdminIntoForm()
+    {
+        try
+        {
+            if (!File.Exists(SysAdminPath)) return;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(SysAdminPath));
+            if (doc.RootElement.TryGetProperty("username", out var user)
+                && user.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var name = user.GetString();
+                if (!string.IsNullOrWhiteSpace(name))
+                    _sysUser.Text = name;
+            }
+            if (doc.RootElement.TryGetProperty("password", out var pass)
+                && pass.ValueKind == System.Text.Json.JsonValueKind.String
+                && !string.IsNullOrEmpty(pass.GetString()))
+            {
+                _sysPass.Text = pass.GetString();
+            }
+            else if (string.IsNullOrEmpty(_sysPass.Text))
+            {
+                _sysPass.PlaceholderText = "kayitli (degistirmek icin yazin)";
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private void SaveSysAdminLocal()
+    {
+        var username = _sysUser.Text.Trim();
+        if (string.IsNullOrWhiteSpace(username) && string.IsNullOrEmpty(_sysPass.Text))
+            return;
+        if (string.IsNullOrWhiteSpace(username))
+            username = string.IsNullOrWhiteSpace(_logoUser.Text)
+                ? DefaultLoginCredentials.LogoUsername
+                : _logoUser.Text.Trim();
+
+        Directory.CreateDirectory(Path.Combine(ServiceHelper.InstallDir, "data"));
+        string? existingPassword = null;
+        string? existingEncrypted = null;
+        if (File.Exists(SysAdminPath))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(SysAdminPath));
+                if (doc.RootElement.TryGetProperty("password", out var p)
+                    && p.ValueKind == System.Text.Json.JsonValueKind.String)
+                    existingPassword = p.GetString();
+                if (doc.RootElement.TryGetProperty("password_encrypted", out var e)
+                    && e.ValueKind == System.Text.Json.JsonValueKind.String)
+                    existingEncrypted = e.GetString();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+
+        var payload = new Dictionary<string, string?>
+        {
+            ["username"] = username,
+            ["updated_at"] = DateTimeOffset.UtcNow.ToString("O"),
+        };
+        if (!string.IsNullOrEmpty(_sysPass.Text))
+            payload["password"] = _sysPass.Text;
+        else if (!string.IsNullOrEmpty(existingPassword))
+            payload["password"] = existingPassword;
+        else if (!string.IsNullOrEmpty(existingEncrypted))
+            payload["password_encrypted"] = existingEncrypted;
+
+        File.WriteAllText(
+            SysAdminPath,
+            System.Text.Json.JsonSerializer.Serialize(payload, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+    }
+
     private TabPage BuildFirmTab()
     {
         var page = new TabPage("1. Firma");
@@ -704,7 +793,7 @@ public sealed class MainForm : Form
 
         var group = UiTheme.CreateGroup("Firma kimligi");
         group.Location = new Point(8, 8);
-        group.Size = new Size(700, 540);
+        group.Size = new Size(700, 640);
 
         var y = 28;
         y = AddField(group, "Firma adi", _firmName, y, labelWidth: 120, fieldWidth: 520);
@@ -712,6 +801,8 @@ public sealed class MainForm : Form
 
         y = AddField(group, "Logo kullanici", _logoUser, y, labelWidth: 120, fieldWidth: 520);
         y = AddField(group, "Logo sifre", _logoPass, y, password: true, labelWidth: 120, fieldWidth: 520);
+        y = AddField(group, "SYS yonetici", _sysUser, y, labelWidth: 120, fieldWidth: 520);
+        y = AddField(group, "SYS sifre", _sysPass, y, password: true, labelWidth: 120, fieldWidth: 520);
         y = AddField(group, "Lisans bitis", _licenseExpiry, y, labelWidth: 120, fieldWidth: 200);
         y = AddField(group, "Max kullanici", _maxUsers, y, labelWidth: 120, fieldWidth: 120);
         y = AddField(group, "Public API URL", _publicApiUrl, y, labelWidth: 120, fieldWidth: 520);
@@ -730,7 +821,7 @@ public sealed class MainForm : Form
         _lanlyHint.Location = new Point(16, y + 28);
         _lanlyHint.Size = new Size(660, 22);
         UiTheme.StyleLabel(_lanlyHint, muted: true);
-        _lanlyHint.Text = "Server Code = firma kodu · BI: insight.lanly.app";
+        _lanlyHint.Text = "Server Code = firma kodu";
         group.Controls.Add(_lanlyHint);
 
         // Merkezden yenile + Object ile kontrol — alanlarin altinda
@@ -751,10 +842,11 @@ public sealed class MainForm : Form
             "Firma adi bir kez → RetailEX merkez tenant_registry (Server Code).\n" +
             "Public API: https://{kod}.lanly.app — Public IP yoksa sekme «4. API & servis» → Cloudflare Tunnel kutusu.\n" +
             "Lisans bitis / max kullanici yalnizca merkezden (Setup'ta degistirilemez).\n" +
-            "Logo Object: kullanici+sifre gir → «Object ile kontrol» (COM Login). «Merkezden yenile» satiri ceker.",
+            "Logo Object: kullanici+sifre gir → «Object ile kontrol» (COM Login). «Merkezden yenile» satiri ceker.\n" +
+            "SYS yonetici: lisans yenileme icin Sistem Isletmeni hesabi. Bos sifre mevcut kaydi korur.",
             640);
         hint.Location = new Point(16, y + 96);
-        hint.Size = new Size(660, 72);
+        hint.Size = new Size(660, 92);
         group.Controls.Add(hint);
 
         panel.Controls.Add(group);
@@ -1476,6 +1568,50 @@ public sealed class MainForm : Form
         btnOpen.Click += (_, _) =>
         {
             using var f = new HostAdminForm("Eklentiler");
+            f.ShowDialog(this);
+        };
+
+        g.Controls.Add(hint);
+        g.Controls.Add(btnOpen);
+        panel.Controls.Add(g);
+        page.Controls.Add(panel);
+        return page;
+    }
+
+    private TabPage BuildBackupTab()
+    {
+        var page = new TabPage("8. Yedekleme");
+        UiTheme.StyleTabPage(page);
+        var panel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(8),
+            AutoScroll = true,
+            BackColor = UiTheme.Background,
+        };
+
+        var g = UiTheme.CreateGroup("SQL ve masaustu yedekleri");
+        g.Location = new Point(8, 8);
+        g.Size = new Size(700, 240);
+
+        var hint = UiTheme.CreateSectionHint(
+            "SQL yedekleri ziplenip Google Drive klasorune veya baska bir klasore yuklenir.\n" +
+            "Istenirse kullanici masaustleri de ziplenir. Durum maili istege bagli gonderilir.\n" +
+            "RabbitMQ aciksa uzun yedek isi ExfinApiWorker kuyruguna alinir. API servisi ayakta olmali.",
+            660);
+        hint.Location = new Point(16, 32);
+        hint.Size = new Size(660, 80);
+
+        var btnOpen = new Button
+        {
+            Text = "Yedeklemeyi ac",
+            Width = 180,
+            Location = new Point(16, 128),
+        };
+        UiTheme.StylePrimaryButton(btnOpen);
+        btnOpen.Click += (_, _) =>
+        {
+            using var f = new HostAdminForm("Yedekleme");
             f.ShowDialog(this);
         };
 
@@ -2379,6 +2515,7 @@ public sealed class MainForm : Form
             Directory.CreateDirectory(Path.Combine(installDir, "data"));
             Directory.CreateDirectory(Path.Combine(installDir, "logs"));
             HostApiKeyStore.Save(apiKey);
+            SaveSysAdminLocal();
             if (!string.IsNullOrWhiteSpace(firmCode) && apiKey.Length >= 16)
                 TryUpsertMerkezApiKey(firmCode, apiKey);
 

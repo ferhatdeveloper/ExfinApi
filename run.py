@@ -29,6 +29,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="RabbitMQ report job consumer (ExfinApiWorker); not the HTTP API",
     )
     parser.add_argument(
+        "--license-renew-worker",
+        action="store_true",
+        help="Interactive SYS license renewal helper (desktop session)",
+    )
+    parser.add_argument(
+        "--job",
+        default="",
+        help="License renew job file for --license-renew-worker",
+    )
+    parser.add_argument(
         "--host",
         default=None,
         help="Bind host (default: settings / API_HOST)",
@@ -50,6 +60,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     _ensure_stdio()
     args = _parse_args(argv)
+
+    if args.license_renew_worker:
+        from app.clients.logo_license import run_worker
+
+        raise SystemExit(run_worker(args.job))
 
     if args.worker:
         # Frozen exe + NSSM: same binary, separate service ExfinApiWorker.

@@ -66,6 +66,8 @@ _SECRET_KEYS = {
     "password",
     "mssql_password",
     "logo_password",
+    "logo_sys_password",
+    "sys_password",
     "logo_token",
     "api_key",
     "token",

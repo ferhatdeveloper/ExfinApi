@@ -166,7 +166,8 @@ class RemoteAppHttpTests(unittest.TestCase):
     def test_rdp_page_and_bootstrap(self) -> None:
         page = self.client.get("/rdp/")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("SERVIQ", page.text)
+        self.assertIn("Serveria", page.text)
+        self.assertIn("Oturum açın", page.text)
         wasm = self.client.get("/rdp/vendor/rdp_client_bg.wasm")
         self.assertEqual(wasm.status_code, 200)
         denied = self.client.get("/rdp/bootstrap")
@@ -175,7 +176,18 @@ class RemoteAppHttpTests(unittest.TestCase):
         ok = self.client.get("/rdp/bootstrap", headers={"Authorization": f"Bearer {grant['token']}"})
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(ok.json()["username"], "rdpuser")
-        self.assertNotIn("password", ok.json())
+        self.assertFalse(ok.json().get("auto_login"))
+        self.assertEqual(ok.json().get("password") or "", "")
+        saved = create_session(
+            username="rdpuser",
+            mode="desktop",
+            destination="127.0.0.1:3389",
+            password="stored-secret",
+        )
+        auto = self.client.get("/rdp/bootstrap", headers={"Authorization": f"Bearer {saved['token']}"})
+        self.assertEqual(auto.status_code, 200)
+        self.assertTrue(auto.json().get("auto_login"))
+        self.assertEqual(auto.json().get("password"), "stored-secret")
 
     def test_user_files_require_auth(self) -> None:
         self.assertEqual(self.client.get("/api/v1/host/users/rdpuser/files").status_code, 401)
