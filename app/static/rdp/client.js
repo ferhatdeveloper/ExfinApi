@@ -172,19 +172,29 @@ async function connect() {
 
 function cleanup() {
   session = null;
-  disconnectBtn.disabled = true;
+  if (disconnectBtn) disconnectBtn.disabled = true;
 }
 
-disconnectBtn.addEventListener('click', () => {
-  if (session) {
-    try { session.shutdown(); } catch (_) {}
-  }
+function endSession() {
+  const current = session;
+  if (!current) return;
+  try { current.shutdown(); } catch (_) {}
   cleanup();
-});
-fullBtn.addEventListener('click', () => {
-  if (!document.fullscreenElement) stageEl.requestFullscreen().catch(() => {});
-  else document.exitFullscreen().catch(() => {});
-});
+}
+
+if (disconnectBtn) {
+  disconnectBtn.addEventListener('click', endSession);
+}
+if (fullBtn) {
+  fullBtn.addEventListener('click', () => {
+    if (!document.fullscreenElement) stageEl.requestFullscreen().catch(() => {});
+    else document.exitFullscreen().catch(() => {});
+  });
+}
+window.addEventListener('pagehide', endSession);
+window.addEventListener('beforeunload', endSession);
+window.addEventListener('unload', endSession);
+window.serveriaEndRdpSession = endSession;
 connectBtn.addEventListener('click', connect);
 passwordEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') connect();
