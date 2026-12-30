@@ -14,7 +14,7 @@ import platform
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
@@ -43,6 +43,7 @@ from app.clients.windows_host import (
     stop_windows_service,
 )
 from app.clients.windows_app_scan import list_remoteapp_candidates
+from app.clients.windows_icon import host_icon_png
 from app.clients.windows_remoteapp import (
     list_remote_apps,
     publish_remote_app,
@@ -475,6 +476,19 @@ async def get_remoteapp_candidates(identity: dict = Depends(require_host_admin))
     except HostAdminError as e:
         _raise_host(e)
         raise
+
+
+@router.get("/remoteapp/icon")
+async def get_remoteapp_icon(
+    identity: dict = Depends(require_host_admin),
+    path: str = Query(..., min_length=3, max_length=512),
+) -> Response:
+    try:
+        payload = host_icon_png(path)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+    return Response(content=payload, media_type="image/png")
 
 
 @router.get("/remoteapp")

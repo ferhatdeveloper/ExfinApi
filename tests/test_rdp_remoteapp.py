@@ -117,6 +117,7 @@ class RemoteAppHttpTests(unittest.TestCase):
     def test_remoteapp_requires_auth(self) -> None:
         self.assertEqual(self.client.get("/api/v1/host/remoteapp").status_code, 401)
         self.assertEqual(self.client.get("/api/v1/host/remoteapp/candidates").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/host/remoteapp/icon", params={"path": r"C:\Windows\System32\notepad.exe"}).status_code, 401)
         self.assertEqual(self.client.get("/api/v1/host/rdp").status_code, 401)
 
     def test_remoteapp_non_windows(self) -> None:
@@ -137,6 +138,22 @@ class RemoteAppHttpTests(unittest.TestCase):
         else:
             self.assertIn(listed.status_code, (200, 400, 403))
             self.assertIn(rdp.status_code, (200, 400, 403))
+
+    def test_remoteapp_icon_png(self) -> None:
+        r = self.client.get(
+            "/api/v1/host/remoteapp/icon",
+            headers=self._admin_headers(),
+            params={"path": r"C:\Windows\System32\notepad.exe"},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers.get("content-type"), "image/png")
+        self.assertTrue(r.content.startswith(b"\x89PNG"))
+        bad = self.client.get(
+            "/api/v1/host/remoteapp/icon",
+            headers=self._admin_headers(),
+            params={"path": r"C:\Windows\System32\notepad.txt"},
+        )
+        self.assertEqual(bad.status_code, 400)
 
     def test_publish_requires_confirm(self) -> None:
         r = self.client.post(

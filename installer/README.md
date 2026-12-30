@@ -32,6 +32,7 @@ RetailEX DeskApp / Portable modeline benzer **hafif** Windows kurulum:
 4. **API & servis** — Port, Logo firma no / dönem, **API_KEY oluştur / kaydet / görüntüle** (yerel + merkez), LocalSystem Windows Service, AUTH_REQUIRED, **Firewall TCP (varsayılan seçili)**.
 5. **Redis / RQ / Deploy** — Opsiyonel `REDIS_URL`, `RABBITMQ_URL` (+ `ExfinApiWorker`), Dokploy webhook (`DOKPLOY_WEBHOOK_URL`).
 6. **Sunucu** — Windows host: oturumlar, sign-out, servis restart, sunucu yeniden başlatma, yerel şifre, kurulu programlar, performans. Admin JWT / API_KEY. Login ekranında **Sunucu** aynı paneli açar.
+7. **Eklentiler** — Windows App / RemoteApp işlemleri: PC masaüstü eşleştirmesi, program yolu, yayınlama ve kaldırma. Aynı panel Login → **Sunucu** → **Eklentiler**.
 
 Web **Server Code** = Hub firma kodu (küçük harf). SQL: `db/seed/merkez/011_exfin_tenant_registry_license.sql`.
 

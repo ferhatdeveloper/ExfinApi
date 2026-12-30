@@ -97,6 +97,7 @@ public sealed class MainForm : Form
         tabs.TabPages.Add(BuildApiTab());
         tabs.TabPages.Add(BuildOptionalTab());
         tabs.TabPages.Add(BuildHostTab());
+        tabs.TabPages.Add(BuildAddonsTab());
 
         var footer = UiTheme.CreateFooter(80);
         _status.AutoSize = false;
@@ -1436,6 +1437,51 @@ public sealed class MainForm : Form
         g.Controls.Add(note);
         panel.Controls.Add(g);
         panel.Controls.Add(BuildApiKeyGroup(_apiKeyHost, 8, 300));
+        page.Controls.Add(panel);
+        return page;
+    }
+
+    private TabPage BuildAddonsTab()
+    {
+        var page = new TabPage("7. Eklentiler");
+        UiTheme.StyleTabPage(page);
+        var panel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(8),
+            AutoScroll = true,
+            BackColor = UiTheme.Background,
+        };
+
+        var g = UiTheme.CreateGroup("Windows App eklentileri");
+        g.Location = new Point(8, 8);
+        g.Size = new Size(700, 220);
+
+        var hint = UiTheme.CreateSectionHint(
+            "Windows App islemi bu WinForm uzerinde yapilir.\n" +
+            "PC masaustu kisayolu secilir, tam program yolu eslestirilir ve uygulama yayinlanir.\n" +
+            "SERVIQ Apps sekmesi yalnizca yayinlanan uygulamalari ikon izgarasinda gosterir.\n" +
+            "API servisi ayakta olmali.",
+            660);
+        hint.Location = new Point(16, 32);
+        hint.Size = new Size(660, 88);
+
+        var btnOpen = new Button
+        {
+            Text = "Eklentileri ac",
+            Width = 180,
+            Location = new Point(16, 132),
+        };
+        UiTheme.StylePrimaryButton(btnOpen);
+        btnOpen.Click += (_, _) =>
+        {
+            using var f = new HostAdminForm("Eklentiler");
+            f.ShowDialog(this);
+        };
+
+        g.Controls.Add(hint);
+        g.Controls.Add(btnOpen);
+        panel.Controls.Add(g);
         page.Controls.Add(panel);
         return page;
     }

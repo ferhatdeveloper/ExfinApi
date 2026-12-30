@@ -301,7 +301,7 @@ Logo Object container içinde yok; MSSQL + havuz kullanılır.
 
 ## Windows host yönetimi
 
-WinForms: Setup sekmesi **6. Sunucu** veya Login → **Sunucu**. Yıkıcı işlemler onay + `confirm=true`.
+WinForms: Setup sekmesi **6. Sunucu** veya Login → **Sunucu**. Windows App / RemoteApp işlemleri **Eklentiler** sekmesindedir. Yıkıcı işlemler onay + `confirm=true`.
 
 Bu uçlar WinForms’a gömülü iş kuralı değildir; kimliği doğrulanmış HTTP sözleşmesidir. İleride **ayrı bir mobil uygulama** birden fazla EXFIN API host’unu (`tenant_registry.exfin_api_url` / `PUBLIC_API_URL`) aynı `/api/v1/host/*` yollarıyla yönetebilir. Mobil uygulama bu sürümde yoktur. Her başarılı yanıtta `server` nesnesi vardır: `server_id`, `hostname`, `tenant_code`, `tenant_name`, `api_port`, `public_api_url`.
 

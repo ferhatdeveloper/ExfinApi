@@ -8,8 +8,10 @@ namespace ExfinApi.Setup;
 /// Windows sunucu yonetimi: oturum, servis, yeniden baslatma, sifre, programlar, performans.
 /// Yikici islemler onay ister. API tarafinda admin JWT / API_KEY zorunlu.
 /// </summary>
-public sealed class HostAdminForm : Form
+public sealed partial class HostAdminForm : Form
 {
+    private readonly string? _initialTab;
+    private readonly TabControl _tabs = new();
     private readonly Label _authHint = new();
     private readonly Label _status = new();
     private readonly ListView _sessions = new();
@@ -48,27 +50,34 @@ public sealed class HostAdminForm : Form
         public bool ApiSelf { get; set; }
     }
 
-    public HostAdminForm()
+    public HostAdminForm(string? initialTab = null)
     {
+        _initialTab = initialTab;
         _auth = HostAdminClient.ResolveLocalAuth();
         Text = "EXFIN API — Sunucu yonetimi";
-        Size = new Size(980, 720);
-        MinimumSize = new Size(900, 640);
+        Size = new Size(980, 780);
+        MinimumSize = new Size(900, 680);
         StartPosition = FormStartPosition.CenterParent;
         UiTheme.ApplyForm(this);
 
         var header = UiTheme.CreateHeader(
             "Windows sunucu yonetimi",
-            "Oturum, servis restart, sunucu restart, yerel sifre, programlar, performans. Admin kimligi zorunlu.",
+            "Oturum, servis, programlar, Windows App eklentileri. Admin kimligi zorunlu.",
             ClientSize.Width);
 
-        var tabs = new TabControl { Dock = DockStyle.Fill };
-        UiTheme.StyleTab(tabs);
-        tabs.TabPages.Add(BuildSessionTab());
-        tabs.TabPages.Add(BuildServiceTab());
-        tabs.TabPages.Add(BuildPerfTab());
-        tabs.TabPages.Add(BuildProgramTab());
-        tabs.TabPages.Add(BuildMaintainTab());
+        _tabs.Dock = DockStyle.Fill;
+        UiTheme.StyleTab(_tabs);
+        _tabs.TabPages.Add(BuildSessionTab());
+        _tabs.TabPages.Add(BuildServiceTab());
+        _tabs.TabPages.Add(BuildPerfTab());
+        _tabs.TabPages.Add(BuildProgramTab());
+        _tabs.TabPages.Add(BuildAddonsTab());
+        _tabs.TabPages.Add(BuildMaintainTab());
+        _tabs.SelectedIndexChanged += async (_, _) =>
+        {
+            if (_tabs.SelectedTab?.Text == "Eklentiler")
+                await RefreshAddonsAsync().ConfigureAwait(true);
+        };
 
         var footer = UiTheme.CreateFooter(64);
         _status.Location = new Point(20, 18);
@@ -80,7 +89,7 @@ public sealed class HostAdminForm : Form
         footer.Controls.Add(_status);
         footer.Controls.Add(btnClose);
 
-        Controls.Add(tabs);
+        Controls.Add(_tabs);
         Controls.Add(footer);
         Controls.Add(header);
 
@@ -88,6 +97,19 @@ public sealed class HostAdminForm : Form
         {
             await EnsureAuthAsync().ConfigureAwait(true);
             await RefreshSessionsAsync().ConfigureAwait(true);
+            if (!string.IsNullOrWhiteSpace(_initialTab))
+            {
+                foreach (TabPage page in _tabs.TabPages)
+                {
+                    if (string.Equals(page.Text, _initialTab, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _tabs.SelectedTab = page;
+                        break;
+                    }
+                }
+            }
+            if (_tabs.SelectedTab?.Text == "Eklentiler")
+                await RefreshAddonsAsync().ConfigureAwait(true);
         };
     }
 

@@ -98,7 +98,7 @@ def _add(
     }
 
 
-def _start_menu_shortcuts() -> list[tuple[str, str]]:
+def _start_menu_shortcuts() -> list[tuple[str, str, str]]:
     roots = [
         os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), r"Microsoft\Windows\Start Menu\Programs"),
         os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), r"Desktop"),
@@ -113,7 +113,7 @@ def _start_menu_shortcuts() -> list[tuple[str, str]]:
                 roots.append(os.path.join(entry.path, "Desktop"))
         except OSError:
             pass
-    found: list[tuple[str, str]] = []
+    found: list[tuple[str, str, str]] = []
     try:
         import win32com.client  # type: ignore
     except Exception:
@@ -132,7 +132,8 @@ def _start_menu_shortcuts() -> list[tuple[str, str]]:
                 except Exception:
                     continue
                 if target.lower().endswith(".exe"):
-                    found.append((os.path.splitext(filename)[0], target))
+                    source = "desktop" if "\\desktop" in dirpath.lower() else "start_menu"
+                    found.append((os.path.splitext(filename)[0], target, source))
     return found
 
 
@@ -199,8 +200,8 @@ def list_remoteapp_candidates() -> dict[str, Any]:
     for name, template in _BUILTIN:
         _add(rows, name=name, path=_expand(template), source="windows")
 
-    for name, target in _start_menu_shortcuts():
-        _add(rows, name=name, path=target, source="start_menu")
+    for name, target, source in _start_menu_shortcuts():
+        _add(rows, name=name, path=target, source=source)
 
     for program in _uninstall_registry_programs():
         display = str(program.get("name") or "")
