@@ -73,25 +73,25 @@ public sealed partial class HostAdminForm
         hint.Size = new Size(920, 52);
 
         _backupStatus.Location = new Point(12, 62);
-        _backupStatus.Size = new Size(920, 36);
+        _backupStatus.Size = new Size(920, 50);
         UiTheme.StyleLabel(_backupStatus, muted: true);
         _backupStatus.Text = "Durum: —";
 
         _backupEnabled.Text = "Periyodik yedekleme acik";
-        _backupEnabled.Location = new Point(12, 102);
+        _backupEnabled.Location = new Point(12, 116);
         _backupEnabled.AutoSize = true;
         UiTheme.StyleCheckBox(_backupEnabled);
         _backupSql.Text = "SQL yedegi";
-        _backupSql.Location = new Point(220, 102);
+        _backupSql.Location = new Point(220, 116);
         _backupSql.AutoSize = true;
         _backupSql.Checked = true;
         UiTheme.StyleCheckBox(_backupSql);
         _backupDesktop.Text = "Masaustu yedegi";
-        _backupDesktop.Location = new Point(340, 102);
+        _backupDesktop.Location = new Point(340, 116);
         _backupDesktop.AutoSize = true;
         UiTheme.StyleCheckBox(_backupDesktop);
 
-        var dbLbl = new Label { Text = "SQL veritabanlari", Location = new Point(12, 132), Size = new Size(180, 20) };
+        var dbLbl = new Label { Text = "SQL veritabanlari", Location = new Point(12, 140), Size = new Size(180, 20) };
         UiTheme.StyleLabel(dbLbl);
         _backupDatabases.Location = new Point(12, 154);
         _backupDatabases.Size = new Size(360, 110);
@@ -442,6 +442,13 @@ public sealed partial class HostAdminForm
                 (string.IsNullOrWhiteSpace(backend) ? "" : $"  ·  {backend}") +
                 (string.IsNullOrWhiteSpace(err) ? "" : $"\nHata: {err}") +
                 (string.IsNullOrWhiteSpace(mailErr) ? "" : $"  ·  mail: {mailErr}");
+        }
+        var backupPath = root.TryGetProperty("backup_path", out var bp) ? bp.GetString() ?? "" : "";
+        if (!string.IsNullOrWhiteSpace(backupPath))
+        {
+            _backupStatus.Size = new Size(920, 50);
+            _backupStatus.Text += (string.IsNullOrWhiteSpace(_backupStatus.Text) ? "" : "\n") +
+                "Yedekleme yolu: " + backupPath;
         }
         if (running) _backupPoll.Start();
         else _backupPoll.Stop();

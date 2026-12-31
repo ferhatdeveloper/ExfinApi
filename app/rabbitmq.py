@@ -346,16 +346,20 @@ class RabbitMQClient:
         manual: bool = False,
         keep_local: bool = False,
         sql_only: bool = False,
+        databases: Optional[list[str]] = None,
         queue: Optional[str] = None,
     ) -> dict[str, Any]:
         """Uzun SQL/masaüstü yedeğini ayrı kuyruğa koy. Worker yoksa queued=false."""
+        payload: dict[str, Any] = {
+            "type": "host_backup",
+            "manual": bool(manual),
+            "keep_local": bool(keep_local),
+            "sql_only": bool(sql_only),
+        }
+        if databases is not None:
+            payload["databases"] = [str(item) for item in databases]
         result = self.enqueue_host_job(
-            {
-                "type": "host_backup",
-                "manual": bool(manual),
-                "keep_local": bool(keep_local),
-                "sql_only": bool(sql_only),
-            },
+            payload,
             queue=queue,
         )
         if result.get("queued"):

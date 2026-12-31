@@ -50,10 +50,13 @@ def handle_host_job(payload: dict) -> None:
 
     logger.info("host backup job start job_id=%s manual=%s", job_id, payload.get("manual"))
     try:
+        raw_databases = payload.get("databases")
+        databases = [str(item) for item in raw_databases] if isinstance(raw_databases, list) else None
         result = run_backup(
             manual=bool(payload.get("manual")),
             keep_local=bool(payload.get("keep_local")),
             sql_only=bool(payload.get("sql_only")),
+            databases=databases,
         )
         logger.info(
             "host backup job done job_id=%s ok=%s files=%s",

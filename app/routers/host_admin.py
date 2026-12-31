@@ -80,6 +80,7 @@ from app.clients.host_backup import (
     resolve_backup_download,
     save_plan,
     send_backup_mail,
+    send_backup_share_mail,
     start_backup_async,
     start_gofile_link_async,
     gofile_link_status,
@@ -127,6 +128,10 @@ class ConfirmBody(BaseModel):
     confirm: bool = Field(False, description="Yıkıcı işlem için true zorunlu")
 
 
+class BackupConfirmBody(ConfirmBody):
+    databases: list[str] = Field(default_factory=list)
+
+
 class LogoSysAdminBody(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     password: Optional[str] = Field(None, max_length=256)
@@ -169,6 +174,13 @@ class GofileTokenBody(BaseModel):
 
 class BackupLinkBody(BaseModel):
     id: str = Field(..., min_length=4, max_length=2000)
+
+
+class BackupShareMailBody(BaseModel):
+    confirm: bool = Field(False, description="Mail gönderimi için true zorunlu")
+    url: str = Field(..., min_length=8, max_length=2000)
+    password: str = Field("", max_length=200)
+    name: str = Field("", max_length=200)
 
 
 class GoogleClientBody(BaseModel):
@@ -784,12 +796,13 @@ async def put_backup_plan(
 
 @router.post("/backup/run")
 async def post_backup_run(
-    body: ConfirmBody,
+    body: BackupConfirmBody,
     identity: dict = Depends(require_host_admin),
 ) -> dict[str, Any]:
     _need_confirm(body, "Yedekleme")
     try:
-        result = start_backup_async(manual=True)
+        databases = [str(item).strip() for item in body.databases if str(item).strip()]
+        result = start_backup_async(manual=True, databases=databases or None)
         logger.warning("host_admin backup run actor=%s", identity.get("sub"))
         return _with_server(result, identity)
     except HostAdminError as e:
@@ -799,12 +812,13 @@ async def post_backup_run(
 
 @router.post("/backup/now-link")
 async def post_backup_now_link(
-    body: ConfirmBody,
+    body: BackupConfirmBody,
     identity: dict = Depends(require_host_admin),
 ) -> dict[str, Any]:
     _need_confirm(body, "Anlık yedek ve GoFile linki")
     try:
-        result = start_backup_now_link_async()
+        databases = [str(item).strip() for item in body.databases if str(item).strip()]
+        result = start_backup_now_link_async(databases=databases or None)
         logger.warning("host_admin backup now-link actor=%s", identity.get("sub"))
         return _with_server(result, identity)
     except HostAdminError as e:
@@ -844,6 +858,21 @@ async def get_backup_logo_dir_link(
 ) -> dict[str, Any]:
     try:
         return _with_server(logo_dir_link_status(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/share-mail")
+async def post_backup_share_mail(
+    body: BackupShareMailBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Yedek linki maili")
+    try:
+        result = send_backup_share_mail(url=body.url, password=body.password, name=body.name)
+        logger.info("host_admin backup share mail actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
     except HostAdminError as e:
         _raise_host(e)
         raise

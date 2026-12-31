@@ -16,6 +16,7 @@ import re
 import shutil
 import smtplib
 import ssl
+import subprocess
 import threading
 import time
 import zipfile
@@ -72,10 +73,43 @@ def mail_secret_path() -> Path:
     return resolve_base_dir() / "data" / "backup_mail_secret.json"
 
 
+def legacy_staging_dir() -> Path:
+    return resolve_base_dir() / "data" / "backups"
+
+
+def _under_program_files(path: Path) -> bool:
+    text = str(path).replace("/", "\\").lower()
+    return "\\program files\\" in f"{text}\\" or text.endswith("\\program files")
+
+
+def _writable_backup_root() -> Path:
+    override = (os.environ.get("EXFIN_BACKUP_DIR") or "").strip()
+    if override:
+        return Path(override)
+    base = resolve_base_dir()
+    if platform.system().lower() == "windows" and _under_program_files(base):
+        program_data = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData")
+        return program_data / "EXFIN" / "API" / "backups"
+    return legacy_staging_dir()
+
+
 def staging_dir() -> Path:
-    path = resolve_base_dir() / "data" / "backups"
+    path = _writable_backup_root()
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def backup_staging_paths() -> list[Path]:
+    roots: list[Path] = []
+    current = staging_dir()
+    roots.append(current)
+    legacy = legacy_staging_dir()
+    try:
+        if legacy.exists() and legacy.resolve() != current.resolve():
+            roots.append(legacy)
+    except OSError:
+        pass
+    return roots
 
 
 def default_plan() -> dict[str, Any]:
@@ -440,7 +474,187 @@ def _safe_db_name(name: str) -> str:
     return clean
 
 
-def _backup_database(conn: Any, database: str, dest: Path) -> None:
+def _sql_instance_service_name() -> str:
+    host = str(get_settings().mssql_host or "").strip()
+    if "\\" in host:
+        instance = host.split("\\", 1)[1].strip()
+        if instance:
+            return f"MSSQL${instance}"
+    return "MSSQLSERVER"
+
+
+def _windows_service_account(service_name: str) -> str:
+    if platform.system().lower() != "windows" or not service_name:
+        return ""
+    try:
+        completed = subprocess.run(
+            ["sc", "qc", service_name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=0x08000000,
+        )
+    except Exception:
+        return ""
+    text = f"{completed.stdout or ''}\n{completed.stderr or ''}"
+    for line in text.splitlines():
+        if "SERVICE_START_NAME" in line.upper():
+            parts = line.split(":", 1)
+            if len(parts) == 2:
+                return parts[1].strip()
+    return ""
+
+
+def sql_service_accounts(conn: Any | None = None) -> list[str]:
+    names: list[str] = []
+
+    def _add(raw: Any) -> None:
+        name = str(raw or "").strip()
+        if name and name not in names:
+            names.append(name)
+
+    own = False
+    try:
+        if conn is None:
+            conn = _connect()
+            own = True
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT DISTINCT CAST(service_account AS nvarchar(256)) "
+            "FROM sys.dm_server_services "
+            "WHERE servicename LIKE N'SQL Server (%'"
+        )
+        for row in cur.fetchall() or []:
+            if row:
+                _add(row[0])
+    except Exception:
+        pass
+    finally:
+        if own and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    _add(_windows_service_account(_sql_instance_service_name()))
+    if not names:
+        service = _sql_instance_service_name()
+        _add(f"NT SERVICE\\{service}")
+        if service != "MSSQLSERVER":
+            _add("NT SERVICE\\MSSQLSERVER")
+    return names
+
+
+def _grant_modify(path: Path, account: str) -> bool:
+    if platform.system().lower() != "windows":
+        return True
+    account = (account or "").strip()
+    if not account:
+        return False
+    try:
+        completed = subprocess.run(
+            ["icacls", str(path), "/grant", f"{account}:(OI)(CI)M"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            creationflags=0x08000000,
+        )
+        return completed.returncode == 0
+    except Exception:
+        return False
+
+
+def ensure_sql_backup_writable(folder: Path, conn: Any | None = None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    if platform.system().lower() != "windows":
+        return folder
+    accounts = sql_service_accounts(conn)
+    granted: list[str] = []
+    for account in accounts:
+        if _grant_modify(folder, account):
+            granted.append(account)
+    if granted:
+        logger.info("sql backup folder acl ready path=%s accounts=%s", folder, len(granted))
+        return folder
+    who = ", ".join(accounts) if accounts else "SQL Server hizmet hesabı"
+    raise HostAdminError(
+        f"SQL Server yedek klasörüne yazamıyor. Eksik izin: {who} hesabına yazma (Modify) izni. Klasör: {folder}",
+        status_code=400,
+    )
+
+
+def resolve_backup_databases(
+    requested: Optional[list[str]],
+    plan: Optional[dict[str, Any]] = None,
+) -> list[str]:
+    chosen = [str(item or "").strip() for item in (requested or []) if str(item or "").strip()]
+    if requested is not None:
+        if not chosen:
+            raise HostAdminError("En az bir veritabanı seçin.", status_code=400)
+        if "*" in chosen:
+            selected = list_sql_databases()
+        else:
+            selected = [_safe_db_name(name) for name in chosen]
+            try:
+                available = set(list_sql_databases())
+            except HostAdminError:
+                available = set()
+            if available:
+                missing = [name for name in selected if name not in available]
+                if missing:
+                    raise HostAdminError(
+                        f"Veritabanı bulunamadı: {', '.join(missing)}",
+                        status_code=400,
+                    )
+        if not selected:
+            raise HostAdminError("Yedeklenecek SQL veritabanı yok.", status_code=400)
+        return selected
+    current = plan if isinstance(plan, dict) else load_plan()
+    selected = list(current.get("databases") or [])
+    if not selected or selected == ["*"] or "*" in selected:
+        selected = list_sql_databases()
+    if not selected:
+        raise HostAdminError("Yedeklenecek SQL veritabanı yok.", status_code=400)
+    return [_safe_db_name(name) for name in selected]
+
+
+def instance_default_backup_dir(conn: Any) -> Optional[Path]:
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT CAST(SERVERPROPERTY('InstanceDefaultBackupPath') AS nvarchar(4000))")
+        row = cur.fetchone()
+        raw = str((row[0] if row else "") or "").strip()
+    except Exception as exc:
+        logger.warning("sql default backup path unread: %s", type(exc).__name__)
+        return None
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        if path.is_dir():
+            return path
+    except OSError:
+        return None
+    return None
+
+
+def _sql_backup_error_is_denied(last_error: str) -> bool:
+    lowered = str(last_error or "").lower()
+    return (
+        "access is denied" in lowered
+        or "operating system error 5" in lowered
+        or "erişim engellendi" in lowered
+        or "cannot open backup device" in lowered
+    )
+
+
+def _sql_backup_error_is_permission(last_error: str) -> bool:
+    lowered = str(last_error or "").lower()
+    return "backup database permission denied" in lowered or (
+        "permission denied" in lowered and "backup" in lowered
+    )
+
+
+def _run_backup_to_disk(conn: Any, database: str, dest: Path) -> str:
     quoted = "[" + database.replace("]", "]]") + "]"
     disk = str(dest).replace("'", "''")
     statements = [
@@ -449,18 +663,65 @@ def _backup_database(conn: Any, database: str, dest: Path) -> None:
     ]
     last_error = ""
     cur = conn.cursor()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     for sql in statements:
         try:
             cur.execute(sql)
             while cur.nextset():
                 pass
             if dest.is_file() and dest.stat().st_size > 0:
-                return
+                return ""
         except Exception as exc:
             last_error = str(exc)
             logger.warning("sql backup retry database=%s error=%s", database, last_error[:180])
+    return last_error or "SQL yedek dosyası oluşmadı."
+
+
+def _backup_database(conn: Any, database: str, dest: Path) -> None:
+    folder = str(dest.parent)
+    last_error = _run_backup_to_disk(conn, database, dest)
+    if dest.is_file() and dest.stat().st_size > 0:
+        return
+    if _sql_backup_error_is_permission(last_error):
+        raise HostAdminError(
+            f"{database} yedeklenemedi. Yapılandırılmış SQL hesabının BACKUP DATABASE yetkisi yok. {last_error[:180]}",
+            status_code=400,
+        )
+    sql_dir = instance_default_backup_dir(conn)
+    if sql_dir is not None:
+        temp = sql_dir / f"EXFIN-{database}-{os.getpid()}-{int(time.time())}.bak"
+        try:
+            fallback_error = _run_backup_to_disk(conn, database, temp)
+            if temp.is_file() and temp.stat().st_size > 0:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(temp, dest)
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
+                if dest.is_file() and dest.stat().st_size > 0:
+                    logger.info("sql backup copied from instance default path database=%s", database)
+                    return
+            if fallback_error:
+                last_error = fallback_error
+        except Exception as exc:
+            last_error = str(exc) or last_error
+            logger.warning("sql default backup path fallback failed database=%s error=%s", database, type(exc).__name__)
+    if _sql_backup_error_is_permission(last_error):
+        raise HostAdminError(
+            f"{database} yedeklenemedi. Yapılandırılmış SQL hesabının BACKUP DATABASE yetkisi yok. {last_error[:180]}",
+            status_code=400,
+        )
+    if _sql_backup_error_is_denied(last_error):
+        raise HostAdminError(
+            f"{database} yedeklenemedi. Eksik izin: SQL Server hizmet hesabının klasöre yazma (Modify) izni. Klasör: {folder}. {last_error[:180]}",
+            status_code=400,
+        )
     raise HostAdminError(
-        f"{database} yedeklenemedi. SQL hesabının yedekleme yetkisi ve klasör yazma izni olmalı. {last_error[:180]}",
+        f"{database} yedeklenemedi. SQL hesabının yedekleme yetkisi ve klasör yazma izni olmalı. Klasör: {folder}. {last_error[:180]}",
         status_code=400,
     )
 
@@ -535,7 +796,13 @@ def _prune(destination: Path, keep: int) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def run_backup(*, manual: bool = False, keep_local: bool = False, sql_only: bool = False) -> dict[str, Any]:
+def run_backup(
+    *,
+    manual: bool = False,
+    keep_local: bool = False,
+    sql_only: bool = False,
+    databases: Optional[list[str]] = None,
+) -> dict[str, Any]:
     global _RUNNING
     plan = load_plan()
     include_sql = True if sql_only else plan.get("include_sql")
@@ -605,15 +872,14 @@ def run_backup(*, manual: bool = False, keep_local: bool = False, sql_only: bool
         if include_sql:
             sql_dir = work / "sql"
             sql_dir.mkdir(parents=True, exist_ok=True)
-            selected = list(plan.get("databases") or [])
-            if not selected or selected == ["*"]:
-                selected = list_sql_databases()
-            elif "*" in selected:
-                selected = list_sql_databases()
-            if not selected:
-                raise HostAdminError("Yedeklenecek SQL veritabanı yok.", status_code=400)
+            selected = resolve_backup_databases(databases, plan)
             conn = _connect()
             try:
+                try:
+                    ensure_sql_backup_writable(staging_dir(), conn)
+                    ensure_sql_backup_writable(sql_dir, conn)
+                except HostAdminError as exc:
+                    logger.warning("sql backup folder grant skipped: %s", str(exc)[:180])
                 for name in selected:
                     db = _safe_db_name(name)
                     bak = sql_dir / f"{db}.bak"
@@ -755,6 +1021,7 @@ def start_backup_async(
     manual: bool = False,
     keep_local: bool = False,
     sql_only: bool = False,
+    databases: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     with _LOCK:
         if _RUNNING or load_state().get("running"):
@@ -769,6 +1036,7 @@ def start_backup_async(
             manual=manual,
             keep_local=keep_local,
             sql_only=sql_only,
+            databases=databases,
         )
         queued = bool(queue_info.get("queued"))
     except Exception as exc:
@@ -803,7 +1071,7 @@ def start_backup_async(
 
     def _worker() -> None:
         try:
-            run_backup(manual=manual, keep_local=keep_local, sql_only=sql_only)
+            run_backup(manual=manual, keep_local=keep_local, sql_only=sql_only, databases=databases)
         except Exception:
             pass
 
@@ -842,6 +1110,9 @@ def backup_overview() -> dict[str, Any]:
         "gofile": _gofile_overview(),
         "windows_users": _backup_windows_users(),
         "files": list_host_backup_files().get("files") or [],
+        "backup_path": str(staging_dir()),
+        "legacy_backup_path": str(legacy_staging_dir()),
+        "smtp_ready": smtp_settings_complete(plan),
     }
 
 
@@ -984,6 +1255,29 @@ def send_backup_mail(*, ok: bool, plan: dict[str, Any], state: dict[str, Any], f
     return {"ok": True, "sent": True, "recipients": recipients}
 
 
+def send_backup_share_mail(*, url: str, password: str = "", name: str = "") -> dict[str, Any]:
+    plan = load_plan()
+    if not smtp_settings_complete(plan):
+        raise HostAdminError("Sistem mail ayarları tamam değil.", status_code=409)
+    recipients = mail_recipients(plan)
+    if not recipients:
+        raise HostAdminError("Mail alıcısı yok. Firma veya EXFIN adresi girin.", status_code=409)
+    link = str(url or "").strip()
+    if not link:
+        raise HostAdminError("Paylaşılacak link yok.", status_code=400)
+    label = str(name or "SQL yedeği").strip() or "SQL yedeği"
+    secret = str(password or "").strip()
+    text = link if not secret else f"{link}\nParola: {secret}"
+    result = send_host_mail(
+        recipients=recipients,
+        subject=f"Yedek linki: {label}",
+        text=text,
+        plan=plan,
+    )
+    logger.info("backup share mail sent recipients=%s", len(recipients))
+    return result
+
+
 def notify_backup_mail(*, ok: bool, plan: dict[str, Any], state: dict[str, Any]) -> None:
     try:
         result = send_backup_mail(ok=ok, plan=plan, state=state)
@@ -1034,7 +1328,7 @@ def decode_backup_id(file_id: str) -> dict[str, Any]:
 
 
 def _allowed_backup_roots() -> list[Path]:
-    roots = [staging_dir().resolve()]
+    roots = [path.resolve() for path in backup_staging_paths()]
     for dest in load_plan().get("destinations") or []:
         if dest.get("kind") == "gdrive" and dest.get("folder_id"):
             continue
@@ -1117,13 +1411,14 @@ def list_host_backup_files() -> dict[str, Any]:
     roots = _allowed_backup_roots()
     seen: set[str] = set()
     plan = load_plan()
-    _append_local_backup_files(
-        staging_dir(),
-        files=files,
-        seen=seen,
-        errors=errors,
-        location_label="Sunucu",
-    )
+    for staging in backup_staging_paths():
+        _append_local_backup_files(
+            staging,
+            files=files,
+            seen=seen,
+            errors=errors,
+            location_label="Sunucu",
+        )
     drive_parents: dict[str, list[str]] = {}
     for dest in plan.get("destinations") or []:
         if dest.get("kind") == "gdrive" and dest.get("folder_id"):
@@ -1458,6 +1753,49 @@ def newest_sql_backup_file(*, stamp: str = "") -> dict[str, Any]:
     return dict(sql_rows[0])
 
 
+def sql_gofile_zip_for_stamp(stamp: str = "") -> dict[str, Any]:
+    files = list_host_backup_files().get("files") or []
+    stamp = (stamp or "").strip()
+    sql_rows = [
+        row
+        for row in files
+        if str(row.get("name") or "").lower().endswith(".bak.zip")
+        and (not stamp or stamp in str(row.get("stamp") or ""))
+    ]
+    sql_rows.sort(
+        key=lambda row: (str(row.get("stamp") or ""), str(row.get("name") or "")),
+        reverse=True,
+    )
+    if not sql_rows:
+        raise HostAdminError("Yedek SQL zip dosyası bulunamadı.", status_code=404)
+    if len(sql_rows) == 1:
+        return dict(sql_rows[0])
+    first = resolve_backup_download(str(sql_rows[0].get("id") or ""))
+    parent = Path(str(first["path"])).resolve().parent
+    if parent.name.lower() == "sql":
+        parent = parent.parent
+    bundle = parent / f"{parent.name}-sql.zip"
+    try:
+        with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for row in sql_rows:
+                info = resolve_backup_download(str(row.get("id") or ""))
+                path = Path(str(info["path"]))
+                zf.write(path, arcname=path.name)
+    except OSError as exc:
+        raise HostAdminError(f"SQL yedek zip paketi oluşmadı ({exc})", status_code=500) from exc
+    if not bundle.is_file() or bundle.stat().st_size <= 0:
+        raise HostAdminError("SQL yedek zip paketi oluşmadı.", status_code=500)
+    listed = list_host_backup_files().get("files") or []
+    for row in listed:
+        if str(row.get("name") or "") == bundle.name and stamp in str(row.get("stamp") or parent.name):
+            return dict(row)
+    return {
+        "id": encode_backup_id({"k": "local", "p": str(bundle.resolve())}),
+        "name": bundle.name,
+        "stamp": parent.name,
+    }
+
+
 def _wait_until(predicate, *, timeout_sec: int, timeout_message: str) -> None:
     deadline = time.time() + max(5, int(timeout_sec))
     while time.time() < deadline:
@@ -1467,7 +1805,7 @@ def _wait_until(predicate, *, timeout_sec: int, timeout_message: str) -> None:
     raise HostAdminError(timeout_message, status_code=504)
 
 
-def run_backup_now_link() -> dict[str, Any]:
+def run_backup_now_link(*, databases: Optional[list[str]] = None) -> dict[str, Any]:
     global _NOW_LINK_RUNNING
     _save_now_link(
         {
@@ -1479,7 +1817,7 @@ def run_backup_now_link() -> dict[str, Any]:
         }
     )
     try:
-        start_backup_async(manual=True, keep_local=True, sql_only=True)
+        start_backup_async(manual=True, keep_local=True, sql_only=True, databases=databases)
         time.sleep(0.4)
         _wait_until(
             lambda: not load_state().get("running"),
@@ -1490,7 +1828,7 @@ def run_backup_now_link() -> dict[str, Any]:
         if state.get("last_ok") is False:
             raise HostAdminError(str(state.get("last_error") or "Yedekleme başarısız."), status_code=500)
         stamp = str(state.get("last_stamp") or "")
-        picked = newest_sql_backup_file(stamp=stamp)
+        picked = sql_gofile_zip_for_stamp(stamp=stamp)
         file_id = str(picked.get("id") or "")
         _save_now_link(
             {
@@ -1556,7 +1894,7 @@ def run_backup_now_link() -> dict[str, Any]:
             _NOW_LINK_RUNNING = False
 
 
-def start_backup_now_link_async() -> dict[str, Any]:
+def start_backup_now_link_async(*, databases: Optional[list[str]] = None) -> dict[str, Any]:
     global _NOW_LINK_RUNNING
     current = _read_json(now_link_state_path())
     with _NOW_LINK_LOCK:
@@ -1580,7 +1918,7 @@ def start_backup_now_link_async() -> dict[str, Any]:
 
     def _worker() -> None:
         try:
-            run_backup_now_link()
+            run_backup_now_link(databases=databases)
         except Exception:
             pass
 

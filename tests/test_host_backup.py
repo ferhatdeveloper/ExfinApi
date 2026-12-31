@@ -14,6 +14,7 @@ from unittest.mock import patch
 from app.clients.host_backup import (
     decode_backup_id,
     encode_backup_id,
+    ensure_sql_backup_writable,
     is_due,
     list_host_backup_files,
     mail_recipients,
@@ -22,12 +23,18 @@ from app.clients.host_backup import (
     next_run_at,
     normalize_plan,
     render_backup_mail,
+    resolve_backup_databases,
     resolve_backup_download,
     run_backup,
     run_backup_now_link,
     run_gofile_link,
+    sql_gofile_zip_for_stamp,
+    staging_dir,
     zip_logo_install_dir,
     zip_sql_backup,
+    _backup_database,
+    _writable_backup_root,
+    send_backup_share_mail,
 )
 from app.clients.gofile import create_share_link
 
@@ -230,7 +237,7 @@ class HostBackupPlanTests(unittest.TestCase):
         with patch("app.clients.host_backup.start_backup_async", return_value={"ok": True, "running": True}) as start, patch(
             "app.clients.host_backup.load_state",
             return_value={"running": False, "last_ok": True, "last_stamp": "EXFIN-9", "last_error": ""},
-        ), patch("app.clients.host_backup.newest_sql_backup_file", return_value=picked), patch(
+        ), patch("app.clients.host_backup.sql_gofile_zip_for_stamp", return_value=picked), patch(
             "app.clients.host_backup.start_gofile_link_async",
             return_value={
                 "ok": True,
@@ -244,7 +251,7 @@ class HostBackupPlanTests(unittest.TestCase):
             "app.clients.host_backup.time.sleep"
         ):
             result = run_backup_now_link()
-        start.assert_called_once_with(manual=True, keep_local=True, sql_only=True)
+        start.assert_called_once_with(manual=True, keep_local=True, sql_only=True, databases=None)
         link.assert_called_once_with("file-1")
         self.assertEqual(result["url"], "https://gofile.io/d/testhare")
         self.assertTrue(str(result["name"]).endswith(".zip"))
@@ -329,6 +336,218 @@ class HostBackupPlanTests(unittest.TestCase):
             self.assertTrue(Path(zipped["path"]).is_file())
             with zipfile.ZipFile(zipped["path"]) as zf:
                 self.assertIn("readme.txt", zf.namelist())
+
+    def test_program_files_install_uses_programdata_backup_dir(self) -> None:
+        with patch.dict("os.environ", {"EXFIN_BACKUP_DIR": "", "PROGRAMDATA": r"C:\ProgramData"}, clear=False):
+            with patch("app.clients.host_backup.resolve_base_dir", return_value=Path(r"C:\Program Files\EXFIN\API")), patch(
+                "app.clients.host_backup.platform.system",
+                return_value="Windows",
+            ):
+                root = _writable_backup_root()
+        self.assertEqual(root, Path(r"C:\ProgramData") / "EXFIN" / "API" / "backups")
+        self.assertNotIn("Program Files", str(root))
+
+    def test_access_denied_names_missing_folder_permission(self) -> None:
+        class _Cur:
+            def execute(self, _sql: str) -> None:
+                raise RuntimeError(
+                    "SQL Server cannot open backup device. Operating system error 5(Access is denied.)."
+                )
+
+            def nextset(self) -> bool:
+                return False
+
+        class _Conn:
+            def cursor(self):
+                return _Cur()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "EXFIN-1" / "sql" / "LOGO.bak"
+            with self.assertRaises(Exception) as raised:
+                _backup_database(_Conn(), "LOGO", dest)
+            message = str(raised.exception)
+            self.assertIn("Modify", message)
+            self.assertIn(str(dest.parent), message)
+
+    def test_backup_permission_denied_names_sql_login_right(self) -> None:
+        class _Cur:
+            def execute(self, _sql: str) -> None:
+                raise RuntimeError("BACKUP DATABASE permission denied in database 'LOGO'.")
+
+            def nextset(self) -> bool:
+                return False
+
+            def fetchone(self):
+                return (None,)
+
+        class _Conn:
+            def cursor(self):
+                return _Cur()
+
+        dest = Path(tempfile.gettempdir()) / "exfin-perm-test" / "LOGO.bak"
+        with self.assertRaises(Exception) as raised:
+            _backup_database(_Conn(), "LOGO", dest)
+        message = str(raised.exception)
+        self.assertIn("BACKUP DATABASE", message)
+        self.assertIn("yetkisi yok", message)
+        self.assertNotIn("şifre", message.lower())
+
+    def test_sql_default_backup_path_is_used_when_staging_write_denied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sql_dir = Path(tmp) / "sql-default"
+            staging = Path(tmp) / "staging"
+            sql_dir.mkdir()
+            staging.mkdir()
+            dest = staging / "LOGO.bak"
+
+            class _Cur:
+                def __init__(self) -> None:
+                    self.sql = ""
+
+                def execute(self, sql: str) -> None:
+                    self.sql = sql
+                    if "SERVERPROPERTY" in sql:
+                        return
+                    if str(dest) in sql or str(dest).replace("'", "''") in sql:
+                        raise RuntimeError(
+                            "SQL Server cannot open backup device. Operating system error 5(Access is denied.)."
+                        )
+                    marker = "TO DISK = N'"
+                    start = sql.find(marker)
+                    if start < 0:
+                        raise RuntimeError("beklenmeyen sql")
+                    path = sql[start + len(marker) :].split("'", 1)[0]
+                    Path(path).write_bytes(b"bak-from-sql-default")
+
+                def nextset(self) -> bool:
+                    return False
+
+                def fetchone(self):
+                    return (str(sql_dir),)
+
+            class _Conn:
+                def cursor(self):
+                    return _Cur()
+
+            _backup_database(_Conn(), "LOGO", dest)
+            self.assertTrue(dest.is_file())
+            self.assertEqual(dest.read_bytes(), b"bak-from-sql-default")
+            leftovers = list(sql_dir.glob("EXFIN-LOGO-*.bak"))
+            self.assertEqual(leftovers, [])
+
+    def test_share_mail_uses_smtp_when_complete(self) -> None:
+        plan = {
+            "smtp_host": "smtp.example",
+            "smtp_from": "noreply@firma.example",
+            "smtp_user": "",
+            "mail_to": "ops@firma.example",
+            "mail_to_exfin": "",
+        }
+        with patch("app.clients.host_backup.load_plan", return_value=plan), patch(
+            "app.clients.host_backup.smtp_settings_complete",
+            return_value=True,
+        ), patch(
+            "app.clients.host_backup.send_host_mail",
+            return_value={"ok": True, "sent": True, "recipients": ["ops@firma.example"]},
+        ) as send:
+            result = send_backup_share_mail(
+                url="https://gofile.io/d/testhare",
+                password="sharepass",
+                name="LOGO.bak.zip",
+            )
+        send.assert_called_once()
+        kwargs = send.call_args.kwargs
+        self.assertIn("https://gofile.io/d/testhare", kwargs["text"])
+        self.assertEqual(kwargs["recipients"], ["ops@firma.example"])
+        self.assertTrue(result["sent"])
+
+    def test_share_mail_requires_complete_smtp(self) -> None:
+        with patch("app.clients.host_backup.smtp_settings_complete", return_value=False):
+            with self.assertRaises(Exception) as raised:
+                send_backup_share_mail(url="https://gofile.io/d/testhare")
+        self.assertIn("mail ayarları", str(raised.exception).lower())
+
+    def test_missing_sql_folder_grant_names_permission_and_folder(self) -> None:
+        folder = Path(r"C:\ProgramData\EXFIN\API\backups")
+        with patch("app.clients.host_backup.platform.system", return_value="Windows"), patch(
+            "app.clients.host_backup.sql_service_accounts",
+            return_value=[r"NT SERVICE\MSSQLSERVER"],
+        ), patch("app.clients.host_backup._grant_modify", return_value=False), patch.object(
+            Path, "mkdir"
+        ):
+            with self.assertRaises(Exception) as raised:
+                ensure_sql_backup_writable(folder)
+        message = str(raised.exception)
+        self.assertIn("Modify", message)
+        self.assertIn(str(folder), message)
+        self.assertIn(r"NT SERVICE\MSSQLSERVER", message)
+
+    def test_requested_databases_must_be_chosen(self) -> None:
+        with self.assertRaises(Exception):
+            resolve_backup_databases([])
+        with patch("app.clients.host_backup.list_sql_databases", return_value=["LOGO", "EXFIN"]):
+            selected = resolve_backup_databases(["EXFIN", "LOGO"])
+        self.assertEqual(selected, ["EXFIN", "LOGO"])
+
+    def test_now_link_passes_selected_databases(self) -> None:
+        picked = {"id": "file-1", "name": "EXFIN.bak.zip", "stamp": "EXFIN-9"}
+        with patch("app.clients.host_backup.start_backup_async", return_value={"ok": True, "running": True}) as start, patch(
+            "app.clients.host_backup.load_state",
+            return_value={"running": False, "last_ok": True, "last_stamp": "EXFIN-9", "last_error": ""},
+        ), patch("app.clients.host_backup.sql_gofile_zip_for_stamp", return_value=picked), patch(
+            "app.clients.host_backup.start_gofile_link_async",
+            return_value={
+                "ok": True,
+                "running": False,
+                "url": "https://gofile.io/d/testhare",
+                "password": "sharepass",
+                "expires_at": "2027-01-07T00:00:00+00:00",
+                "name": "EXFIN.bak.zip",
+            },
+        ), patch("app.clients.host_backup._save_now_link"), patch(
+            "app.clients.host_backup.time.sleep"
+        ):
+            run_backup_now_link(databases=["EXFIN"])
+        start.assert_called_once_with(manual=True, keep_local=True, sql_only=True, databases=["EXFIN"])
+
+    def test_multiple_sql_zips_are_bundled_before_gofile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stamp = Path(tmp) / "EXFIN-20261231-120000"
+            sql = stamp / "sql"
+            sql.mkdir(parents=True)
+            first = sql / "LOGO.bak.zip"
+            second = sql / "EXFIN.bak.zip"
+            first.write_bytes(b"zip-one")
+            second.write_bytes(b"zip-two")
+            rows = {
+                "files": [
+                    {"id": "a", "name": "LOGO.bak.zip", "stamp": stamp.name},
+                    {"id": "b", "name": "EXFIN.bak.zip", "stamp": stamp.name},
+                ]
+            }
+
+            def fake_resolve(file_id: str) -> dict:
+                path = first if file_id == "a" else second
+                return {"path": str(path), "name": path.name}
+
+            with patch("app.clients.host_backup.list_host_backup_files", return_value=rows), patch(
+                "app.clients.host_backup.resolve_backup_download",
+                side_effect=fake_resolve,
+            ):
+                picked = sql_gofile_zip_for_stamp(stamp=stamp.name)
+            self.assertTrue(str(picked["name"]).endswith(".zip"))
+            bundle = stamp / f"{stamp.name}-sql.zip"
+            self.assertTrue(bundle.is_file())
+            with zipfile.ZipFile(bundle) as zf:
+                self.assertEqual(sorted(zf.namelist()), ["EXFIN.bak.zip", "LOGO.bak.zip"])
+
+    def test_staging_dir_creates_writable_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "backups"
+            with patch.dict("os.environ", {"EXFIN_BACKUP_DIR": str(target)}, clear=False):
+                path = staging_dir()
+            self.assertEqual(path, target)
+            self.assertTrue(path.is_dir())
 
 
 if __name__ == "__main__":

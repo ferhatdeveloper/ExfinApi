@@ -87,6 +87,11 @@ public sealed partial class HostPage
         {
             BackupText.Text = "Yedek planı alındı.";
         }
+        var backupPath = root.TryGetProperty("backup_path", out var bp) ? bp.GetString() ?? "" : "";
+        if (!string.IsNullOrWhiteSpace(backupPath))
+        {
+            BackupText.Text += "\nYedekleme yolu: " + backupPath;
+        }
 
         if (root.TryGetProperty("database_error", out var dberr)
             && dberr.ValueKind == JsonValueKind.String
