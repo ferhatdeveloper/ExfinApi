@@ -21,6 +21,9 @@ from app.clients.host_backup import (
     ensure_zip_for_gofile,
     newest_sql_backup_file,
     next_run_at,
+    recover_interrupted_backup_jobs,
+    host_job_command,
+    pid_alive,
     normalize_plan,
     render_backup_mail,
     resolve_backup_databases,
@@ -540,6 +543,56 @@ class HostBackupPlanTests(unittest.TestCase):
             self.assertTrue(bundle.is_file())
             with zipfile.ZipFile(bundle) as zf:
                 self.assertEqual(sorted(zf.namelist()), ["EXFIN.bak.zip", "LOGO.bak.zip"])
+
+    def test_recover_clears_stale_now_link_after_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now_path = Path(tmp) / "backup_now_link.json"
+            logo_path = Path(tmp) / "logo_dir_link.json"
+            state_path = Path(tmp) / "backup_state.json"
+            now_path.write_text('{"running": true, "phase": "backup"}', encoding="utf-8")
+            logo_path.write_text("{}", encoding="utf-8")
+            state_path.write_text('{"running": false}', encoding="utf-8")
+            with patch("app.clients.host_backup.now_link_state_path", return_value=now_path), patch(
+                "app.clients.host_backup.logo_dir_link_state_path",
+                return_value=logo_path,
+            ), patch("app.clients.host_backup.state_path", return_value=state_path), patch(
+                "app.clients.host_backup.get_settings",
+                return_value=type("S", (), {"rabbitmq_url": ""})(),
+            ), patch("app.clients.gofile.jobs_path", return_value=Path(tmp) / "gofile_jobs.json"):
+                result = recover_interrupted_backup_jobs()
+            self.assertIn("now-link", result["recovered"])
+            saved = now_path.read_text(encoding="utf-8")
+            self.assertIn("kesildi", saved)
+            self.assertIn('"running": false', saved)
+
+    def test_recover_keeps_now_link_when_worker_pid_is_alive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now_path = Path(tmp) / "backup_now_link.json"
+            logo_path = Path(tmp) / "logo_dir_link.json"
+            state_path = Path(tmp) / "backup_state.json"
+            now_path.write_text(
+                '{"running": true, "phase": "backup", "pid": %s}' % __import__("os").getpid(),
+                encoding="utf-8",
+            )
+            logo_path.write_text("{}", encoding="utf-8")
+            state_path.write_text('{"running": false}', encoding="utf-8")
+            with patch("app.clients.host_backup.now_link_state_path", return_value=now_path), patch(
+                "app.clients.host_backup.logo_dir_link_state_path",
+                return_value=logo_path,
+            ), patch("app.clients.host_backup.state_path", return_value=state_path), patch(
+                "app.clients.host_backup.get_settings",
+                return_value=type("S", (), {"rabbitmq_url": ""})(),
+            ), patch("app.clients.gofile.jobs_path", return_value=Path(tmp) / "gofile_jobs.json"):
+                result = recover_interrupted_backup_jobs()
+            self.assertNotIn("now-link", result["recovered"])
+            self.assertIn('"running": true', now_path.read_text(encoding="utf-8"))
+
+    def test_host_job_command_uses_detached_worker_flag(self) -> None:
+        cmd = host_job_command("now-link", databases=["LOGO", "EXFIN"])
+        self.assertIn("--host-job", cmd)
+        self.assertIn("now-link", cmd)
+        self.assertIn("LOGO,EXFIN", cmd)
+        self.assertTrue(pid_alive(__import__("os").getpid()))
 
     def test_staging_dir_creates_writable_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 
 from app.config import get_settings
@@ -30,6 +31,7 @@ def handle_job(payload: dict) -> None:
 
 def handle_host_job(payload: dict) -> None:
     """SQL/masaüstü yedek işi. Uzun sürer; API sürecini bloklamaz."""
+    os.environ["EXFIN_HOST_JOB"] = "1"
     kind = str(payload.get("type") or "")
     job_id = payload.get("job_id")
     if kind == "gofile_link":

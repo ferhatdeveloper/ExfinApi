@@ -54,6 +54,12 @@ except Exception as e:  # pragma: no cover
 async def lifespan(app: FastAPI):
     settings = get_settings()
     setup_logging(settings.log_level)
+    try:
+        from app.clients.host_backup import recover_interrupted_backup_jobs
+
+        recover_interrupted_backup_jobs()
+    except Exception as e:
+        logger.warning("backup job recover skip: %s", e)
     logo = get_logo_client()
     await logo.start()
     poller = get_realtime_poller()

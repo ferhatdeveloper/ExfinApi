@@ -257,6 +257,9 @@ def load_job(file_id: str) -> dict[str, Any]:
 
 def save_job(file_id: str, row: dict[str, Any]) -> None:
     rows = _read_json(jobs_path())
+    previous = rows.get(file_id) if isinstance(rows.get(file_id), dict) else {}
+    if row.get("running") and not row.get("pid") and previous.get("pid"):
+        row = {**row, "pid": previous.get("pid")}
     rows[file_id] = row
     _write_json(jobs_path(), rows)
 

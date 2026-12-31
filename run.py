@@ -39,6 +39,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="License renew job file for --license-renew-worker",
     )
     parser.add_argument(
+        "--host-job",
+        default="",
+        help="Detached backup/GoFile worker: now-link, backup, gofile, logo-dir-link",
+    )
+    parser.add_argument("--databases", default="", help="Comma-separated SQL databases for --host-job")
+    parser.add_argument("--file-id", default="", help="Backup file id for --host-job gofile")
+    parser.add_argument("--keep-local", action="store_true", help="Keep local backup files for --host-job backup")
+    parser.add_argument("--sql-only", action="store_true", help="SQL-only backup for --host-job backup")
+    parser.add_argument("--manual", action="store_true", help="Manual backup flag for --host-job backup")
+    parser.add_argument(
         "--host",
         default=None,
         help="Bind host (default: settings / API_HOST)",
@@ -65,6 +75,20 @@ def main(argv: list[str] | None = None) -> None:
         from app.clients.logo_license import run_worker
 
         raise SystemExit(run_worker(args.job))
+
+    if args.host_job:
+        from app.clients.host_backup import run_host_job
+
+        raise SystemExit(
+            run_host_job(
+                args.host_job,
+                databases=args.databases,
+                file_id=args.file_id,
+                keep_local=args.keep_local,
+                sql_only=args.sql_only,
+                manual=args.manual or True,
+            )
+        )
 
     if args.worker:
         # Frozen exe + NSSM: same binary, separate service ExfinApiWorker.

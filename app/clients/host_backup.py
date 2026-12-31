@@ -17,6 +17,7 @@ import shutil
 import smtplib
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _RUNNING = False
+_JOB_PROCS: dict[str, subprocess.Popen] = {}
 
 SCHEDULES = {
     "off": None,
@@ -59,6 +61,122 @@ def _utc_now() -> datetime:
 
 def _iso(value: Optional[datetime] = None) -> str:
     return (value or _utc_now()).replace(microsecond=0).isoformat()
+
+
+def host_job_inline() -> bool:
+    return (os.environ.get("EXFIN_HOST_JOB") or "").strip() == "1"
+
+
+def pid_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if value <= 0:
+        return False
+    try:
+        os.kill(value, 0)
+    except OSError:
+        return False
+    except Exception:
+        return False
+    return True
+
+
+def host_job_command(
+    kind: str,
+    *,
+    databases: Optional[list[str]] = None,
+    file_id: str = "",
+    keep_local: bool = False,
+    sql_only: bool = False,
+    manual: bool = True,
+) -> list[str]:
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--host-job", kind]
+    else:
+        cmd = [sys.executable, str(resolve_base_dir() / "run.py"), "--host-job", kind]
+    if databases:
+        cmd.extend(["--databases", ",".join(databases)])
+    if file_id:
+        cmd.extend(["--file-id", file_id])
+    if keep_local:
+        cmd.append("--keep-local")
+    if sql_only:
+        cmd.append("--sql-only")
+    if manual:
+        cmd.append("--manual")
+    return cmd
+
+
+def spawn_host_job(
+    kind: str,
+    *,
+    databases: Optional[list[str]] = None,
+    file_id: str = "",
+    keep_local: bool = False,
+    sql_only: bool = False,
+    manual: bool = True,
+) -> subprocess.Popen:
+    env = os.environ.copy()
+    env["EXFIN_HOST_JOB"] = "1"
+    kwargs: dict[str, Any] = {
+        "cwd": str(resolve_base_dir()),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if platform.system().lower() == "windows":
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
+    proc = subprocess.Popen(
+        host_job_command(
+            kind,
+            databases=databases,
+            file_id=file_id,
+            keep_local=keep_local,
+            sql_only=sql_only,
+            manual=manual,
+        ),
+        **kwargs,
+    )
+    _JOB_PROCS[kind if kind != "gofile" else f"gofile:{file_id}"] = proc
+    logger.info("host job spawned kind=%s pid=%s", kind, proc.pid)
+    return proc
+
+
+def run_host_job(
+    kind: str,
+    *,
+    databases: str = "",
+    file_id: str = "",
+    keep_local: bool = False,
+    sql_only: bool = False,
+    manual: bool = True,
+) -> int:
+    os.environ["EXFIN_HOST_JOB"] = "1"
+    selected = [item.strip() for item in (databases or "").split(",") if item.strip()]
+    try:
+        if kind == "now-link":
+            run_backup_now_link(databases=selected or None)
+        elif kind == "backup":
+            run_backup(
+                manual=manual,
+                keep_local=keep_local,
+                sql_only=sql_only,
+                databases=selected or None,
+            )
+        elif kind == "gofile":
+            run_gofile_link(file_id)
+        elif kind == "logo-dir-link":
+            run_logo_dir_link()
+        else:
+            logger.warning("unknown host job kind=%s", kind)
+            return 2
+        return 0
+    except Exception as exc:
+        logger.warning("host job failed kind=%s error=%s", kind, str(exc)[:240])
+        return 1
 
 
 def config_path() -> Path:
@@ -346,6 +464,10 @@ def load_state() -> dict[str, Any]:
 
 
 def save_state(state: dict[str, Any]) -> None:
+    if state.get("running") and not state.get("pid"):
+        previous = _read_json(state_path())
+        if previous.get("pid"):
+            state["pid"] = previous.get("pid")
     _write_json(state_path(), state)
 
 
@@ -1023,6 +1145,7 @@ def start_backup_async(
     sql_only: bool = False,
     databases: Optional[list[str]] = None,
 ) -> dict[str, Any]:
+    recover_interrupted_backup_jobs()
     with _LOCK:
         if _RUNNING or load_state().get("running"):
             raise HostAdminError("Yedekleme zaten çalışıyor.", status_code=409)
@@ -1075,15 +1198,55 @@ def start_backup_async(
         except Exception:
             pass
 
-    thread = threading.Thread(target=_worker, name="exfin-backup", daemon=True)
-    thread.start()
+    if host_job_inline():
+        thread = threading.Thread(target=_worker, name="exfin-backup", daemon=True)
+        thread.start()
+    else:
+        try:
+            proc = spawn_host_job(
+                "backup",
+                databases=databases,
+                keep_local=keep_local,
+                sql_only=sql_only,
+                manual=manual,
+            )
+            state = load_state()
+            state["pid"] = proc.pid
+            save_state(state)
+
+            def _watch_backup() -> None:
+                global _RUNNING
+                proc.wait()
+                _JOB_PROCS.pop("backup", None)
+                current = load_state()
+                if current.get("running"):
+                    current.update(
+                        {
+                            "running": False,
+                            "queued": False,
+                            "last_ok": False,
+                            "last_error": "Yedekleme iş süreci beklenmeden kapandı.",
+                            "last_finished_at": _iso(),
+                        }
+                    )
+                    save_state(current)
+                with _LOCK:
+                    _RUNNING = False
+
+            threading.Thread(target=_watch_backup, name="exfin-backup-watch", daemon=True).start()
+            with _LOCK:
+                _RUNNING = True
+        except Exception as exc:
+            logger.warning("backup spawn failed, falling back to thread: %s", str(exc)[:160])
+            thread = threading.Thread(target=_worker, name="exfin-backup", daemon=True)
+            thread.start()
     return {
         "ok": True,
         "running": True,
         "queued": False,
         "queue_backend": "local",
         "started_at": state["last_started_at"],
-        "message": queue_info.get("message") or "Yedekleme yerel iş parçacığında başladı",
+        "message": queue_info.get("message") or "Yedekleme ayrı iş sürecinde başladı",
     }
 
 
@@ -1519,6 +1682,7 @@ _LINK_RUNNING: set[str] = set()
 
 
 def gofile_link_status(file_id: str) -> dict[str, Any]:
+    recover_interrupted_backup_jobs()
     from app.clients.gofile import load_cached_link, load_job
 
     file_id = (file_id or "").strip()
@@ -1616,6 +1780,7 @@ def run_gofile_link(file_id: str) -> dict[str, Any]:
 def start_gofile_link_async(file_id: str) -> dict[str, Any]:
     from app.clients.gofile import load_cached_link, save_job
 
+    recover_interrupted_backup_jobs()
     file_id = (file_id or "").strip()
     if not file_id:
         raise HostAdminError("Yedek kimliği gerekli.", status_code=400)
@@ -1681,8 +1846,48 @@ def start_gofile_link_async(file_id: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    thread = threading.Thread(target=_worker, name="exfin-gofile-link", daemon=True)
-    thread.start()
+    if host_job_inline():
+        thread = threading.Thread(target=_worker, name="exfin-gofile-link", daemon=True)
+        thread.start()
+    else:
+        try:
+            proc = spawn_host_job("gofile", file_id=file_id)
+            from app.clients.gofile import save_job as _save_gofile_job
+
+            _save_gofile_job(
+                file_id,
+                {
+                    "running": True,
+                    "queued": False,
+                    "pid": proc.pid,
+                    "message": "GoFile yüklemesi başladı",
+                    "error": "",
+                },
+            )
+
+            def _watch_gofile() -> None:
+                proc.wait()
+                _JOB_PROCS.pop(f"gofile:{file_id}", None)
+                from app.clients.gofile import load_job as _load_gofile_job
+
+                job = _load_gofile_job(file_id)
+                if job.get("running"):
+                    save_job(
+                        file_id,
+                        {
+                            "running": False,
+                            "error": "GoFile iş süreci beklenmeden kapandı.",
+                            "status_code": 503,
+                        },
+                    )
+                with _LINK_LOCK:
+                    _LINK_RUNNING.discard(file_id)
+
+            threading.Thread(target=_watch_gofile, name="exfin-gofile-watch", daemon=True).start()
+        except Exception as exc:
+            logger.warning("gofile spawn failed, falling back to thread: %s", str(exc)[:160])
+            thread = threading.Thread(target=_worker, name="exfin-gofile-link", daemon=True)
+            thread.start()
     return {
         "ok": True,
         "running": True,
@@ -1701,10 +1906,15 @@ def now_link_state_path() -> Path:
 
 
 def _save_now_link(row: dict[str, Any]) -> None:
+    if row.get("running") and not row.get("pid"):
+        previous = _read_json(now_link_state_path())
+        if previous.get("pid"):
+            row = {**row, "pid": previous.get("pid")}
     _write_json(now_link_state_path(), row)
 
 
 def backup_now_link_status() -> dict[str, Any]:
+    recover_interrupted_backup_jobs()
     row = _read_json(now_link_state_path())
     if not row:
         return {
@@ -1896,6 +2106,7 @@ def run_backup_now_link(*, databases: Optional[list[str]] = None) -> dict[str, A
 
 def start_backup_now_link_async(*, databases: Optional[list[str]] = None) -> dict[str, Any]:
     global _NOW_LINK_RUNNING
+    recover_interrupted_backup_jobs()
     current = _read_json(now_link_state_path())
     with _NOW_LINK_LOCK:
         if _NOW_LINK_RUNNING or current.get("running"):
@@ -1922,8 +2133,40 @@ def start_backup_now_link_async(*, databases: Optional[list[str]] = None) -> dic
         except Exception:
             pass
 
-    thread = threading.Thread(target=_worker, name="exfin-backup-now-link", daemon=True)
-    thread.start()
+    if host_job_inline():
+        thread = threading.Thread(target=_worker, name="exfin-backup-now-link", daemon=True)
+        thread.start()
+    else:
+        try:
+            proc = spawn_host_job("now-link", databases=databases)
+            row = _read_json(now_link_state_path())
+            row["pid"] = proc.pid
+            _save_now_link(row)
+
+            def _watch_now_link() -> None:
+                global _NOW_LINK_RUNNING
+                proc.wait()
+                _JOB_PROCS.pop("now-link", None)
+                current = _read_json(now_link_state_path())
+                if current.get("running"):
+                    _save_now_link(
+                        {
+                            "running": False,
+                            "phase": "error",
+                            "message": "Yedek iş süreci beklenmeden kapandı.",
+                            "error": "Yedek iş süreci beklenmeden kapandı.",
+                            "status_code": 503,
+                            "url": "",
+                        }
+                    )
+                with _NOW_LINK_LOCK:
+                    _NOW_LINK_RUNNING = False
+
+            threading.Thread(target=_watch_now_link, name="exfin-backup-now-link-watch", daemon=True).start()
+        except Exception as exc:
+            logger.warning("now-link spawn failed, falling back to thread: %s", str(exc)[:160])
+            thread = threading.Thread(target=_worker, name="exfin-backup-now-link", daemon=True)
+            thread.start()
     return {
         "ok": True,
         "running": True,
@@ -1941,6 +2184,10 @@ def logo_dir_link_state_path() -> Path:
 
 
 def _save_logo_dir_link(row: dict[str, Any]) -> None:
+    if row.get("running") and not row.get("pid"):
+        previous = _read_json(logo_dir_link_state_path())
+        if previous.get("pid"):
+            row = {**row, "pid": previous.get("pid")}
     _write_json(logo_dir_link_state_path(), row)
 
 
@@ -1990,6 +2237,7 @@ def zip_logo_install_dir() -> dict[str, Any]:
 
 
 def logo_dir_link_status() -> dict[str, Any]:
+    recover_interrupted_backup_jobs()
     row = _read_json(logo_dir_link_state_path())
     if not row:
         return {
@@ -2097,6 +2345,7 @@ def run_logo_dir_link() -> dict[str, Any]:
 
 def start_logo_dir_link_async() -> dict[str, Any]:
     global _LOGO_DIR_RUNNING
+    recover_interrupted_backup_jobs()
     current = _read_json(logo_dir_link_state_path())
     with _LOGO_DIR_LOCK:
         if _LOGO_DIR_RUNNING or current.get("running"):
@@ -2123,11 +2372,132 @@ def start_logo_dir_link_async() -> dict[str, Any]:
         except Exception:
             pass
 
-    thread = threading.Thread(target=_worker, name="exfin-logo-dir-link", daemon=True)
-    thread.start()
+    if host_job_inline():
+        thread = threading.Thread(target=_worker, name="exfin-logo-dir-link", daemon=True)
+        thread.start()
+    else:
+        try:
+            proc = spawn_host_job("logo-dir-link")
+            row = _read_json(logo_dir_link_state_path())
+            row["pid"] = proc.pid
+            _save_logo_dir_link(row)
+
+            def _watch_logo() -> None:
+                global _LOGO_DIR_RUNNING
+                proc.wait()
+                _JOB_PROCS.pop("logo-dir-link", None)
+                current = _read_json(logo_dir_link_state_path())
+                if current.get("running"):
+                    _save_logo_dir_link(
+                        {
+                            "running": False,
+                            "phase": "error",
+                            "message": "Logo dizin iş süreci beklenmeden kapandı.",
+                            "error": "Logo dizin iş süreci beklenmeden kapandı.",
+                            "status_code": 503,
+                            "url": "",
+                        }
+                    )
+                with _LOGO_DIR_LOCK:
+                    _LOGO_DIR_RUNNING = False
+
+            threading.Thread(target=_watch_logo, name="exfin-logo-dir-watch", daemon=True).start()
+        except Exception as exc:
+            logger.warning("logo-dir spawn failed, falling back to thread: %s", str(exc)[:160])
+            thread = threading.Thread(target=_worker, name="exfin-logo-dir-link", daemon=True)
+            thread.start()
     return {
         "ok": True,
         "running": True,
         "phase": "zip",
         "message": "Logo dizini zipleniyor",
     }
+
+
+_INTERRUPTED_BACKUP = "Yedekleme sunucu yeniden başladığı için kesildi."
+
+
+def recover_interrupted_backup_jobs() -> dict[str, Any]:
+    """API süreci düşünce daemon yedek işleri ölür; diskte running kalırsa yeni iş kilitlenmesin."""
+    if host_job_inline():
+        return {"ok": True, "recovered": []}
+    recovered: list[str] = []
+    rabbit_configured = bool((getattr(get_settings(), "rabbitmq_url", "") or "").strip())
+    state = load_state()
+    backup_alive = _RUNNING or pid_alive(state.get("pid")) or (
+        _JOB_PROCS.get("backup") is not None and _JOB_PROCS["backup"].poll() is None
+    )
+    if state.get("running") and not backup_alive and not rabbit_configured:
+        state.update(
+            {
+                "running": False,
+                "queued": False,
+                "last_ok": False,
+                "last_error": _INTERRUPTED_BACKUP,
+                "last_finished_at": _iso(),
+            }
+        )
+        save_state(state)
+        recovered.append("backup")
+
+    now_row = _read_json(now_link_state_path())
+    now_alive = _NOW_LINK_RUNNING or pid_alive(now_row.get("pid")) or (
+        _JOB_PROCS.get("now-link") is not None and _JOB_PROCS["now-link"].poll() is None
+    )
+    if now_row.get("running") and not now_alive:
+        _save_now_link(
+            {
+                "running": False,
+                "phase": "error",
+                "message": _INTERRUPTED_BACKUP,
+                "error": _INTERRUPTED_BACKUP,
+                "status_code": 503,
+                "url": "",
+            }
+        )
+        recovered.append("now-link")
+
+    logo_row = _read_json(logo_dir_link_state_path())
+    logo_alive = _LOGO_DIR_RUNNING or pid_alive(logo_row.get("pid")) or (
+        _JOB_PROCS.get("logo-dir-link") is not None and _JOB_PROCS["logo-dir-link"].poll() is None
+    )
+    if logo_row.get("running") and not logo_alive:
+        _save_logo_dir_link(
+            {
+                "running": False,
+                "phase": "error",
+                "message": _INTERRUPTED_BACKUP,
+                "error": _INTERRUPTED_BACKUP,
+                "status_code": 503,
+                "url": "",
+            }
+        )
+        recovered.append("logo-dir-link")
+
+    try:
+        from app.clients.gofile import jobs_path, save_job
+
+        jobs = _read_json(jobs_path())
+        for file_id, row in list(jobs.items()):
+            if not isinstance(row, dict) or not row.get("running"):
+                continue
+            proc = _JOB_PROCS.get(f"gofile:{file_id}")
+            if str(file_id) in _LINK_RUNNING or pid_alive(row.get("pid")) or (
+                proc is not None and proc.poll() is None
+            ):
+                continue
+            save_job(
+                str(file_id),
+                {
+                    "running": False,
+                    "error": "GoFile yüklemesi sunucu yeniden başladığı için kesildi.",
+                    "status_code": 503,
+                },
+            )
+            recovered.append("gofile")
+    except Exception as exc:
+        logger.warning("gofile job recover skip: %s", str(exc)[:160])
+
+    if recovered:
+        logger.warning("interrupted backup jobs recovered kinds=%s", ",".join(recovered))
+    return {"ok": True, "recovered": recovered}
