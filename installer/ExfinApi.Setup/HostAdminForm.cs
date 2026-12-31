@@ -130,7 +130,7 @@ public sealed partial class HostAdminForm : Form
         var page = new TabPage("Oturumlar");
         UiTheme.StyleTabPage(page);
         var hint = UiTheme.CreateSectionHint(
-            "Bagli kullanicilar, istemci adi ve adres. Oturum 0 korunur. RDP koruma aciksa onaysiz istemci kesilir.",
+            "Bagli kullanicilar, istemci adi ve adres. Oturum 0 korunur. RDP koruma aciksa lanly.app uzerinden gelen onaysiz istemci kesilir.",
             980);
         hint.Dock = DockStyle.Top;
         hint.Height = 36;

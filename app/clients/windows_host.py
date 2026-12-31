@@ -38,6 +38,22 @@ _BLOCKED_ACCOUNTS = frozenset(
     }
 )
 
+# Müşteri listelerinde gösterilmeyen yerleşik / sistem hesapları.
+# Administrator gizlenmez. Hesaplar silinmez; yalnızca liste/API süzgeci.
+_HIDDEN_LIST_ACCOUNTS = frozenset(
+    {
+        "guest",
+        "defaultaccount",
+        "wdagutilityaccount",
+        "defaultuser",
+        "defaultuser0",
+        "helpassistant",
+        "support_388945a0",
+        "krbtgt",
+    }
+)
+_DEFAULTUSER_RE = re.compile(r"^defaultuser\d+$")
+
 _USERNAME_RE = re.compile(
     r"^(?:[A-Za-z0-9._-]+\\)?[A-Za-z0-9._$ -]{1,64}$"
 )
@@ -209,6 +225,22 @@ def is_blocked_account(username: str) -> bool:
     return key in _BLOCKED_ACCOUNTS or full in _BLOCKED_ACCOUNTS
 
 
+def is_hidden_list_account(username: str) -> bool:
+    """Yerleşik / sistem hesabı müşteri Windows/RDP listesinde yer almaz."""
+    key = account_key(username)
+    if not key:
+        return False
+    if key in _HIDDEN_LIST_ACCOUNTS:
+        return True
+    if _DEFAULTUSER_RE.fullmatch(key):
+        return True
+    if key.startswith("__vmware"):
+        return True
+    if "vmware_conv" in key:
+        return True
+    return False
+
+
 def current_process_user() -> str:
     try:
         return (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
@@ -299,7 +331,11 @@ def restart_server(*, delay_sec: int = 15, comment: str = "") -> dict[str, Any]:
 
 def list_local_users() -> dict[str, Any]:
     _require_windows()
-    users = _net_user_enum()
+    users = [
+        row
+        for row in _net_user_enum()
+        if not is_hidden_list_account(str(row.get("username") or ""))
+    ]
     return {"ok": True, "count": len(users), "users": users}
 
 

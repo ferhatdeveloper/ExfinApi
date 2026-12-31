@@ -297,6 +297,8 @@ def start_google_login(account: str) -> dict[str, Any]:
                 "auth_url": auth_url,
                 "redirect_uri": redirect_uri,
                 "started_at": time.time(),
+                "state": state,
+                "verifier": verifier,
             }
         )
     thread.start()
@@ -308,6 +310,45 @@ def start_google_login(account: str) -> dict[str, Any]:
         "redirect_uri": redirect_uri,
         "waiting": True,
     }
+
+
+def complete_google_login(*, account: str, code: str, state: str) -> dict[str, Any]:
+    """Tarayıcı localhost dönüşünü API'ye ileten istemciler için.
+
+    Kod ve token loglanmaz. WinForm yerel geri çağrısı aynı _finish_login yolunu kullanır.
+    """
+    account_key = normalize_account(account)
+    auth_code = (code or "").strip()
+    got_state = (state or "").strip()
+    if not auth_code or not got_state:
+        raise HostAdminError("Google dönüş kodu eksik.", status_code=400)
+    with _LOCK:
+        waiting = bool(_OAUTH.get("waiting"))
+        expected_state = str(_OAUTH.get("state") or "")
+        expected_account = str(_OAUTH.get("account") or "")
+        verifier = str(_OAUTH.get("verifier") or "")
+        redirect_uri = str(_OAUTH.get("redirect_uri") or "")
+        started = float(_OAUTH.get("started_at") or 0)
+    if not waiting or not verifier or not redirect_uri:
+        raise HostAdminError(
+            "Google girişi başlatılmamış. Yeniden Google ile giriş yapın.",
+            status_code=400,
+        )
+    if started and (time.time() - started) > 600:
+        _stop_oauth_server()
+        raise HostAdminError("Google girişi zaman aşımına uğradı.", status_code=400)
+    if expected_account != account_key or expected_state != got_state:
+        raise HostAdminError("Google dönüş kodu geçersiz.", status_code=400)
+    try:
+        _finish_login(
+            account=account_key,
+            code=auth_code,
+            verifier=verifier,
+            redirect_uri=redirect_uri,
+        )
+    finally:
+        _stop_oauth_server()
+    return google_status(account_key)
 
 
 def _finish_login(*, account: str, code: str, verifier: str, redirect_uri: str) -> None:

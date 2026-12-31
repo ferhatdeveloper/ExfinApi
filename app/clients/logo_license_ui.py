@@ -64,6 +64,31 @@ def escape_send_keys(text: str) -> str:
     return "".join(out)
 
 
+# Türkçe klavye: AltGr Windows'ta Ctrl+Alt üretir. pywinauto: ^ Ctrl, % Alt.
+LICENSE_RENEW_SHORTCUT = ("y", "l", "t")
+_SHORTCUT_GAP_SEC = 0.25
+_SHORTCUT_SETTLE_SEC = 0.7
+_POST_COMPLETE_WAIT_SEC = 1.5
+
+
+def altgr_combo(letter: str) -> str:
+    """AltGr+harf için Ctrl+Alt kombinasyonu üretir."""
+    ch = (letter or "").strip().lower()[:1]
+    if not ch:
+        return ""
+    if ch in _SPECIAL_KEYS:
+        return "^%{" + ch + "}"
+    return "^%" + ch
+
+
+def license_renew_shortcut_letters() -> tuple[str, ...]:
+    return LICENSE_RENEW_SHORTCUT
+
+
+def license_renew_altgr_combos() -> tuple[str, ...]:
+    return tuple(altgr_combo(letter) for letter in LICENSE_RENEW_SHORTCUT)
+
+
 def public_result(payload: dict[str, Any]) -> dict[str, Any]:
     clean = dict(payload)
     for key in ("password", "username_password", "secret"):
@@ -124,45 +149,22 @@ def run_sys_renew(job: dict[str, Any], progress: Optional[ProgressFn] = None) ->
     while time.time() < deadline:
         window = _find_sys_window() or window
         screen = _read_screen(window)
-        screen_text = str(screen.get("text") or "")
-        dialogs = _dialog_texts()
-        if screen_text:
-            dialogs.append(screen_text)
-        kind = ""
-        matched = ""
-        for text in dialogs:
-            kind = classify_screen(text)
-            if not kind:
-                if _ERROR_RE.search(text) and _looks_like_sys_text(text):
-                    kind = "error"
-                elif _SUCCESS_RE.search(text):
-                    kind = "success"
-                elif _CONFIRM_RE.search(text):
-                    kind = "confirm"
-            if kind in {"error", "success", "confirm"}:
-                matched = text
-                break
+        kind, matched = _classify_visible(screen)
         if kind == "error":
-            _click_dialog_ok(screen)
-            return public_result(
-                {
-                    "ok": False,
-                    "status": "failed",
-                    "message": "Lisans yenileme hata verdi.",
-                    "detail": matched,
-                    "steps": steps,
-                }
-            )
+            return _fail_renew_error(screen, matched, steps)
         if kind == "success":
-            _click_dialog_ok(screen)
+            post_kind, post_matched, post_screen = _post_complete_second_altgr_t(window, screen)
+            if post_kind == "error":
+                return _fail_renew_error(post_screen, post_matched, steps)
+            _click_dialog_ok(post_screen or screen)
             note("Lisans yenileme tamamlandı.")
             return public_result(
                 {
                     "ok": True,
                     "status": "success",
                     "message": "Lisans yenileme tamamlandı.",
-                    "detail": matched,
-                    "steps": steps + ["basari"],
+                    "detail": post_matched or matched,
+                    "steps": steps + ["basari", "ikinci_altgr_t"],
                 }
             )
         if kind == "confirm":
@@ -190,10 +192,13 @@ def run_sys_renew(job: dict[str, Any], progress: Optional[ProgressFn] = None) ->
                 continue
 
         if login_done and not renew_clicked:
+            if _looks_login_screen(window, screen):
+                login_done = False
+                continue
             if _open_license_renew(window, screen):
                 renew_clicked = True
                 steps.append("lisans_yenileme_secildi")
-                note("Lisans yenileme menüsü seçildi.")
+                note("Lisans yenileme kısayolu veya menüsü seçildi.")
                 time.sleep(0.8)
                 continue
 
@@ -608,8 +613,114 @@ def _renew_dialog_visible(screen: Optional[dict[str, Any]] = None) -> bool:
     return False
 
 
+def _renew_prompt_visible(screen: Optional[dict[str, Any]] = None) -> bool:
+    texts = _dialog_texts()
+    if screen and screen.get("text"):
+        texts.append(str(screen.get("text") or ""))
+    for text in texts:
+        kind = classify_screen(text)
+        if kind in {"confirm", "success", "error"}:
+            return True
+        if _CONFIRM_RE.search(text) or _SUCCESS_RE.search(text) or _ERROR_RE.search(text):
+            return True
+    return False
+
+
+def _renew_started(screen: Optional[dict[str, Any]] = None) -> bool:
+    return _renew_prompt_visible(screen) or _renew_dialog_visible(screen)
+
+
+def _classify_visible(screen: Optional[dict[str, Any]] = None) -> tuple[str, str]:
+    dialogs = _dialog_texts()
+    screen_text = str((screen or {}).get("text") or "")
+    if screen_text:
+        dialogs.append(screen_text)
+    kind = ""
+    matched = ""
+    for text in dialogs:
+        kind = classify_screen(text)
+        if not kind:
+            if _ERROR_RE.search(text) and _looks_like_sys_text(text):
+                kind = "error"
+            elif _SUCCESS_RE.search(text):
+                kind = "success"
+            elif _CONFIRM_RE.search(text):
+                kind = "confirm"
+        if kind in {"error", "success", "confirm"}:
+            matched = text
+            break
+    return kind, matched
+
+
+def _fail_renew_error(
+    screen: Optional[dict[str, Any]], matched: str, steps: list[str]
+) -> dict[str, Any]:
+    _click_dialog_ok(screen)
+    return public_result(
+        {
+            "ok": False,
+            "status": "failed",
+            "message": "Lisans yenileme hata verdi.",
+            "detail": matched,
+            "steps": steps,
+        }
+    )
+
+
+def _send_altgr_letter(letter: str) -> None:
+    combo = altgr_combo(letter)
+    if not combo:
+        return
+    from pywinauto.keyboard import send_keys
+
+    send_keys(combo)
+
+
+def _try_altgr_license_renew(window, screen: Optional[dict[str, Any]] = None) -> bool:
+    current = screen or (_read_screen(window) if window is not None else {})
+    if window is None or _looks_login_screen(window, current):
+        return False
+    _focus(window)
+    letters = license_renew_shortcut_letters()
+    for index, letter in enumerate(letters):
+        _send_altgr_letter(letter)
+        last = index == len(letters) - 1
+        time.sleep(_SHORTCUT_SETTLE_SEC if last else _SHORTCUT_GAP_SEC)
+    after = _read_screen(window)
+    if _renew_started(after):
+        return True
+    time.sleep(_SHORTCUT_SETTLE_SEC)
+    return _renew_started(_read_screen(window))
+
+
+def should_send_second_altgr_t(kind: str) -> bool:
+    return kind != "error"
+
+
+def _post_complete_second_altgr_t(
+    window, screen: Optional[dict[str, Any]] = None
+) -> tuple[str, str, dict[str, Any]]:
+    time.sleep(_POST_COMPLETE_WAIT_SEC)
+    current_window = window
+    if window is not None:
+        current_window = _find_sys_window() or window
+    current = _read_screen(current_window) if current_window is not None else (screen or {})
+    kind, matched = _classify_visible(current)
+    if not should_send_second_altgr_t(kind):
+        return kind, matched, current
+    if current_window is not None and not _looks_login_screen(current_window, current):
+        _focus(current_window)
+        _send_altgr_letter("t")
+        time.sleep(0.4)
+    return kind, matched, current
+
+
 def _open_license_renew(window, screen: Optional[dict[str, Any]] = None) -> bool:
     _focus(window)
+    if _looks_login_screen(window, screen):
+        return False
+    if _try_altgr_license_renew(window, screen):
+        return True
     for path in (
         "Yönetim->Lisans Yenileme",
         "Yonetim->Lisans Yenileme",

@@ -6,7 +6,7 @@ import init, {
   DeviceEvent,
   InputTransaction,
 } from './vendor/rdp_client.js';
-import { setupInputHandlers } from './input.js';
+import { focusRdpCanvas, setupInputHandlers } from './input.js';
 
 const loginEl = document.getElementById('login');
 const stageEl = document.getElementById('stage');
@@ -153,6 +153,7 @@ async function connect() {
     disconnectBtn.disabled = false;
     canvas.focus();
     setupInputHandlers(canvas, session, { DeviceEvent, InputTransaction });
+    focusRdpCanvas();
     setStatus(`Bağlı (${size.width}×${size.height})`);
     session.run().then((info) => {
       setStatus(`Oturum bitti: ${info.reason()}`);
@@ -178,6 +179,7 @@ function cleanup() {
 function endSession() {
   const current = session;
   if (!current) return;
+  // IronRDP shutdown RDP istemcisini düşürür; Windows oturumu logoff olmaz.
   try { current.shutdown(); } catch (_) {}
   cleanup();
 }

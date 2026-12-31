@@ -6,19 +6,21 @@ namespace ExfinApi.Setup;
 public sealed partial class HostAdminForm
 {
     private readonly CheckBox _guardEnabled = new();
+    private readonly CheckBox _guardSkipLocal = new();
     private readonly ListView _guardPending = new();
     private readonly ListView _guardDevices = new();
     private readonly TextBox _guardCode = new();
     private readonly Label _guardState = new();
+    private bool _guardSkipSync;
 
     private TabPage BuildGuardTab()
     {
         var page = new TabPage("RDP koruma");
         UiTheme.StyleTabPage(page);
 
-        var top = new Panel { Dock = DockStyle.Top, Height = 118, Padding = new Padding(12, 8, 12, 4) };
+        var top = new Panel { Dock = DockStyle.Top, Height = 148, Padding = new Padding(12, 8, 12, 4) };
         var hint = UiTheme.CreateSectionHint(
-            "Kapaliyken RDP eskisi gibi acilir. Acikken sifre yetmez: cihaz onayli olmali. Bilinmeyen istemci talebe duser; kodu telefondan veya buradan onaylayin. Normal RDP de cihaz adiyla denetlenir.",
+            "Kapaliyken RDP eskisi gibi acilir. Acikken lanly.app baglantisi onay ister. Yerel ve dogrudan baglantilar varsayilan olarak onay istemeden acik kalir; asagidaki kutu kapaninca onlar da onay ister.",
             980);
         hint.Dock = DockStyle.Top;
         hint.Height = 48;
@@ -28,20 +30,26 @@ public sealed partial class HostAdminForm
         _guardEnabled.Location = new Point(4, 54);
         _guardEnabled.Click += async (_, _) => await ToggleGuardAsync().ConfigureAwait(true);
 
+        _guardSkipLocal.Text = "Yerel ve dogrudan baglantilar onay istemeden acik kalsin";
+        _guardSkipLocal.AutoSize = true;
+        _guardSkipLocal.Location = new Point(4, 78);
+        _guardSkipLocal.Checked = true;
+        _guardSkipLocal.Click += async (_, _) => await ToggleSkipLocalAsync().ConfigureAwait(true);
+
         _guardState.AutoSize = true;
         _guardState.Location = new Point(180, 56);
         UiTheme.StyleLabel(_guardState, muted: true);
         _guardState.Text = "Durum yuklenmedi";
 
-        var codeLabel = new Label { Text = "Onay kodu", AutoSize = true, Location = new Point(4, 86) };
+        var codeLabel = new Label { Text = "Onay kodu", AutoSize = true, Location = new Point(4, 112) };
         UiTheme.StyleLabel(codeLabel);
-        _guardCode.Location = new Point(84, 82);
+        _guardCode.Location = new Point(84, 108);
         _guardCode.Width = 90;
         _guardCode.MaxLength = 6;
         UiTheme.StyleTextBox(_guardCode);
-        var btnCode = MakeBtn("Kodu onayla", 184, 80, 120);
+        var btnCode = MakeBtn("Kodu onayla", 184, 106, 120);
         btnCode.Click += async (_, _) => await ApproveGuardCodeAsync().ConfigureAwait(true);
-        var btnRefresh = MakeBtn("Yenile", 312, 80, 90);
+        var btnRefresh = MakeBtn("Yenile", 312, 106, 90);
         btnRefresh.Click += async (_, _) => await RefreshGuardAsync().ConfigureAwait(true);
 
         top.Controls.Add(btnRefresh);
@@ -49,6 +57,7 @@ public sealed partial class HostAdminForm
         top.Controls.Add(_guardCode);
         top.Controls.Add(codeLabel);
         top.Controls.Add(_guardState);
+        top.Controls.Add(_guardSkipLocal);
         top.Controls.Add(_guardEnabled);
         top.Controls.Add(hint);
 
@@ -124,10 +133,16 @@ public sealed partial class HostAdminForm
         using var doc = HostAdminClient.Parse(body);
         if (doc is null) return;
         var enabled = doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+        var skipLocal = !(doc.RootElement.TryGetProperty("skip_local_direct", out var skipEl) && skipEl.ValueKind == JsonValueKind.False);
         _guardEnabled.Checked = enabled;
+        _guardSkipSync = true;
+        _guardSkipLocal.Checked = skipLocal;
+        _guardSkipSync = false;
         var pendingCount = doc.RootElement.TryGetProperty("pending_count", out var pc) ? pc.GetInt32() : 0;
         _guardState.Text = enabled
-            ? $"Koruma acik · {pendingCount} bekleyen talep"
+            ? (skipLocal
+                ? $"Koruma acik · lanly.app onay ister · {pendingCount} bekleyen talep"
+                : $"Koruma acik · tum RDP onay ister · {pendingCount} bekleyen talep")
             : "Koruma kapali · mevcut RDP davranisi";
 
         _guardPending.Items.Clear();
@@ -166,7 +181,7 @@ public sealed partial class HostAdminForm
     {
         var enable = _guardEnabled.Checked;
         var text = enable
-            ? "RDP korumasi acilsin mi?\nBundan sonra sifre yetmez. Onaysiz cihaz baglanamaz; talep olusur."
+            ? "RDP korumasi acilsin mi?\nlanly.app baglantilarinda sifre yetmez. Onaysiz cihaz talep olusturur."
             : "RDP korumasi kapatilsin mi?\nSifreyi bilen herkes yeniden baglanabilir.";
         if (MessageBox.Show(text, "RDP koruma", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         {
@@ -182,6 +197,28 @@ public sealed partial class HostAdminForm
         if (!ok)
         {
             _guardEnabled.Checked = !enable;
+            MessageBox.Show(HostAdminClient.ErrorMessage(body, status), "RDP koruma",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        await RefreshGuardAsync().ConfigureAwait(true);
+    }
+
+    private async Task ToggleSkipLocalAsync()
+    {
+        if (_guardSkipSync) return;
+        var skip = _guardSkipLocal.Checked;
+        var (ok, body, status) = await HostAdminClient.SendAsync(
+                _auth,
+                HttpMethod.Post,
+                "/api/v1/host/rdp/guard/settings",
+                new { skip_local_direct = skip, confirm = true })
+            .ConfigureAwait(true);
+        if (!ok)
+        {
+            _guardSkipSync = true;
+            _guardSkipLocal.Checked = !skip;
+            _guardSkipSync = false;
             MessageBox.Show(HostAdminClient.ErrorMessage(body, status), "RDP koruma",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;

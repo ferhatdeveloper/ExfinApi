@@ -13,14 +13,23 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.clients.logo_license import (
+    _finish_job,
     find_sys_exe,
     is_license_related_service,
+    load_state,
     overview,
     save_sys_admin,
     start_renew,
     work_dir,
 )
-from app.clients.logo_license_ui import escape_send_keys, public_result
+from app.clients.logo_license_ui import (
+    altgr_combo,
+    escape_send_keys,
+    license_renew_altgr_combos,
+    license_renew_shortcut_letters,
+    public_result,
+    should_send_second_altgr_t,
+)
 from app.clients.logo_license_vision import classify_screen, find_phrase_point, fold_text, looks_like_sys_login
 from app.clients.windows_host import HostAdminError
 from app.config import get_settings
@@ -84,6 +93,154 @@ class LogoLicenseUnitTests(unittest.TestCase):
         self.assertEqual(escape_send_keys("a+b^c"), "a{+}b{^}c")
         self.assertEqual(escape_send_keys("plain"), "plain")
 
+    def test_altgr_combo_uses_ctrl_alt(self) -> None:
+        self.assertEqual(altgr_combo("Y"), "^%y")
+        self.assertEqual(altgr_combo("l"), "^%l")
+        self.assertEqual(altgr_combo("T"), "^%t")
+        self.assertEqual(altgr_combo(""), "")
+        self.assertNotEqual(altgr_combo("y"), "%y")
+        self.assertNotEqual(altgr_combo("y"), "y")
+
+    def test_license_renew_shortcut_order_and_altgr(self) -> None:
+        self.assertEqual(license_renew_shortcut_letters(), ("y", "l", "t"))
+        self.assertEqual(license_renew_altgr_combos(), ("^%y", "^%l", "^%t"))
+        for combo in license_renew_altgr_combos():
+            self.assertTrue(combo.startswith("^%"))
+            self.assertFalse(combo.startswith("%") and not combo.startswith("^%"))
+
+    def test_try_altgr_sends_y_then_l_then_t(self) -> None:
+        from app.clients import logo_license_ui as ui
+
+        letters: list[str] = []
+        window = object()
+        with patch.object(ui, "_focus"), patch.object(
+            ui, "_looks_login_screen", return_value=False
+        ), patch.object(ui, "_send_altgr_letter", side_effect=letters.append), patch.object(
+            ui.time, "sleep"
+        ), patch.object(ui, "_read_screen", return_value={"text": ""}), patch.object(
+            ui, "_renew_started", return_value=True
+        ):
+            self.assertTrue(ui._try_altgr_license_renew(window))
+        self.assertEqual(letters, ["y", "l", "t"])
+
+    def test_send_altgr_letter_uses_ctrl_alt_combo(self) -> None:
+        import types
+
+        from app.clients import logo_license_ui as ui
+
+        sent: list[str] = []
+        fake_keyboard = types.SimpleNamespace(send_keys=sent.append)
+        fake_pywinauto = types.ModuleType("pywinauto")
+        fake_pywinauto.keyboard = fake_keyboard
+        with patch.dict(
+            sys.modules,
+            {"pywinauto": fake_pywinauto, "pywinauto.keyboard": fake_keyboard},
+        ):
+            ui._send_altgr_letter("y")
+            ui._send_altgr_letter("l")
+            ui._send_altgr_letter("t")
+        self.assertEqual(sent, ["^%y", "^%l", "^%t"])
+
+    def test_open_license_renew_tries_altgr_before_menu(self) -> None:
+        from app.clients import logo_license_ui as ui
+
+        window = unittest.mock.Mock()
+        with patch.object(ui, "_focus"), patch.object(
+            ui, "_looks_login_screen", return_value=False
+        ), patch.object(ui, "_try_altgr_license_renew", return_value=True) as shortcut:
+            self.assertTrue(ui._open_license_renew(window, {}))
+        shortcut.assert_called_once_with(window, {})
+        window.menu_select.assert_not_called()
+
+    def test_open_license_renew_falls_back_when_shortcut_fails(self) -> None:
+        from app.clients import logo_license_ui as ui
+
+        window = unittest.mock.Mock()
+        window.menu_select.return_value = None
+        with patch.object(ui, "_focus"), patch.object(
+            ui, "_looks_login_screen", return_value=False
+        ), patch.object(ui, "_try_altgr_license_renew", return_value=False), patch.object(
+            ui.time, "sleep"
+        ), patch.object(
+            ui, "_read_screen", return_value={"text": "lisans yenileme işlemini şimdi yapmak"}
+        ), patch.object(ui, "_renew_dialog_visible", return_value=True):
+            self.assertTrue(ui._open_license_renew(window, {}))
+        window.menu_select.assert_called()
+
+    def test_powershell_altgr_shortcut_then_fallback(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "scripts" / "logo_sys_license_renew.ps1"
+        text = script.read_text(encoding="utf-8")
+        self.assertIn('return ("^%" + $ch)', text)
+        self.assertIn('$letters = @("y", "l", "t")', text)
+        y_at = text.find("Send-LicenseRenewShortcut")
+        menu_at = text.find('Invoke-Named $win @("Yönetim"')
+        self.assertGreater(y_at, 0)
+        self.assertGreater(menu_at, 0)
+        self.assertLess(y_at, menu_at)
+        self.assertIn("Yönetim", text)
+        self.assertIn("Lisans Yenileme", text)
+
+    def test_login_screen_skips_altgr_shortcut(self) -> None:
+        from app.clients import logo_license_ui as ui
+
+        letters: list[str] = []
+        window = object()
+        with patch.object(ui, "_looks_login_screen", return_value=True), patch.object(
+            ui, "_send_altgr_letter", side_effect=letters.append
+        ):
+            self.assertFalse(ui._try_altgr_license_renew(window, {"text": "Kullanıcı Şifre"}))
+            self.assertFalse(ui._open_license_renew(window, {"text": "Kullanıcı Şifre"}))
+        self.assertEqual(letters, [])
+
+    def test_second_altgr_t_skipped_on_error(self) -> None:
+        self.assertTrue(should_send_second_altgr_t("success"))
+        self.assertTrue(should_send_second_altgr_t(""))
+        self.assertFalse(should_send_second_altgr_t("error"))
+
+        from app.clients import logo_license_ui as ui
+
+        sent: list[str] = []
+        window = object()
+        with patch.object(ui.time, "sleep"), patch.object(
+            ui, "_find_sys_window", return_value=window
+        ), patch.object(ui, "_read_screen", return_value={"text": "lisans hata 121"}), patch.object(
+            ui, "_classify_visible", return_value=("error", "lisans hata 121")
+        ), patch.object(ui, "_send_altgr_letter", side_effect=sent.append):
+            kind, matched, _screen = ui._post_complete_second_altgr_t(window, {})
+        self.assertEqual(kind, "error")
+        self.assertEqual(matched, "lisans hata 121")
+        self.assertEqual(sent, [])
+
+    def test_second_altgr_t_sent_when_no_error(self) -> None:
+        from app.clients import logo_license_ui as ui
+
+        sent: list[str] = []
+        window = object()
+        with patch.object(ui.time, "sleep"), patch.object(
+            ui, "_find_sys_window", return_value=window
+        ), patch.object(ui, "_read_screen", return_value={"text": "başarıyla tamamlandı"}), patch.object(
+            ui, "_classify_visible", return_value=("success", "başarıyla tamamlandı")
+        ), patch.object(ui, "_looks_login_screen", return_value=False), patch.object(
+            ui, "_focus"
+        ), patch.object(ui, "_send_altgr_letter", side_effect=sent.append):
+            kind, _matched, _screen = ui._post_complete_second_altgr_t(window, {})
+        self.assertEqual(kind, "success")
+        self.assertEqual(sent, ["t"])
+
+    def test_powershell_second_altgr_t_after_success(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "scripts" / "logo_sys_license_renew.ps1"
+        text = script.read_text(encoding="utf-8")
+        success_at = text.find("if ($successSeen)")
+        wait_at = text.find("Start-Sleep -Milliseconds 1500", success_at)
+        error_at = text.find("$errTxt = Find-RenewErrorText", success_at)
+        second_t = text.find('Send-AltGrLetter "t"', success_at)
+        self.assertGreater(success_at, 0)
+        self.assertGreater(wait_at, success_at)
+        self.assertGreater(error_at, wait_at)
+        self.assertGreater(second_t, error_at)
+        self.assertIn("Test-LoginScreen", text)
+        self.assertIn("^%", text)
+
     def test_screen_text_classifies_renew_dialogs(self) -> None:
         self.assertEqual(fold_text("Şifre"), "sifre")
         self.assertEqual(
@@ -135,6 +292,33 @@ class LogoLicenseUnitTests(unittest.TestCase):
         with self.assertRaises(HostAdminError) as ctx:
             start_renew()
         self.assertEqual(ctx.exception.status_code, 501)
+
+    def test_finish_job_asks_restart_only_after_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "logo_license_state.json"
+            job_file = Path(tmp) / "logo_license_job.json"
+            with patch.dict("os.environ", {"EXFIN_LICENSE_WORK_DIR": tmp}), patch(
+                "app.clients.logo_license.state_path",
+                return_value=state_file,
+            ), patch(
+                "app.clients.logo_license.job_path",
+                return_value=job_file,
+            ), patch(
+                "app.clients.logo_license.license_service_candidates",
+                return_value=[{"name": "LBS", "display_name": "Logo License Manager"}],
+            ), patch("app.clients.logo_license.restart_windows_service") as restart:
+                _finish_job({"ok": True, "message": "Lisans yenileme tamamlandı."})
+                success = load_state()
+                self.assertTrue(success.get("ask_restart_services"))
+                self.assertEqual(success.get("status"), "success")
+                restart.assert_not_called()
+
+                _finish_job({"ok": False, "message": "Lisans yenileme hata verdi."})
+                failed = load_state()
+                self.assertFalse(failed.get("ask_restart_services"))
+                self.assertEqual(failed.get("status"), "failed")
+                self.assertEqual(failed.get("restart_candidates") or [], [])
+                restart.assert_not_called()
 
 
 class LogoLicenseApiTests(unittest.TestCase):

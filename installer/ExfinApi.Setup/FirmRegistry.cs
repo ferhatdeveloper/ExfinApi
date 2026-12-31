@@ -68,7 +68,8 @@ public sealed class LocalConnection
             var code = string.IsNullOrWhiteSpace(TenantCode) ? "?" : TenantCode;
             var db = string.IsNullOrWhiteSpace(MssqlDatabase) ? "—" : MssqlDatabase;
             var def = IsDefault ? " ★" : "";
-            return $"{Name} ({code}) · {db}{def}";
+            var host = string.IsNullOrWhiteSpace(MssqlHost) ? "" : " · " + MssqlHost;
+            return $"{Name} ({code}) · {db}{host}{def}";
         }
     }
 }

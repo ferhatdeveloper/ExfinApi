@@ -23,7 +23,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Optional
 
-from app.clients.windows_host import HostAdminError
+from app.clients.windows_host import HostAdminError, is_hidden_list_account
 from app.config import get_settings, resolve_base_dir
 
 logger = logging.getLogger(__name__)
@@ -211,6 +211,67 @@ def _clean_emails(raw: Any) -> str:
 def load_smtp_password() -> str:
     data = _read_json(mail_secret_path())
     return str(data.get("smtp_password") or "")
+
+
+def smtp_settings_complete(plan: Optional[dict[str, Any]] = None) -> bool:
+    """Yedek planındaki mevcut SMTP kaydı gönderime yeter mi.
+
+    mail_enabled yedek bildirimine aittir; lisans destek gönderimi için aranmaz.
+    Şifre ve SMTP sırrı loglanmaz.
+    """
+    current = plan if isinstance(plan, dict) else load_plan()
+    host = str(current.get("smtp_host") or "").strip()
+    sender = str(current.get("smtp_from") or current.get("smtp_user") or "").strip()
+    if not host or not sender:
+        return False
+    user = str(current.get("smtp_user") or "").strip()
+    if user and not load_smtp_password():
+        return False
+    return True
+
+
+def send_host_mail(
+    *,
+    recipients: list[str],
+    subject: str,
+    text: str,
+    plan: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    current = plan if isinstance(plan, dict) else load_plan()
+    if not smtp_settings_complete(current):
+        raise HostAdminError("Sistem mail ayarları tamam değil.", status_code=409)
+    cleaned = [str(item).strip() for item in recipients if str(item).strip()]
+    if not cleaned:
+        raise HostAdminError("Mail alıcısı yok.", status_code=400)
+    host = str(current.get("smtp_host") or "").strip()
+    sender = str(current.get("smtp_from") or current.get("smtp_user") or "").strip()
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = sender
+    message["To"] = ", ".join(cleaned)
+    message.set_content(text)
+    password = load_smtp_password()
+    port = int(current.get("smtp_port") or 587)
+    try:
+        if current.get("smtp_tls"):
+            with smtplib.SMTP(host, port, timeout=30) as smtp:
+                smtp.ehlo()
+                smtp.starttls(context=ssl.create_default_context())
+                smtp.ehlo()
+                if current.get("smtp_user"):
+                    smtp.login(str(current.get("smtp_user")), password)
+                smtp.send_message(message)
+        else:
+            with smtplib.SMTP(host, port, timeout=30) as smtp:
+                if current.get("smtp_user"):
+                    smtp.login(str(current.get("smtp_user")), password)
+                smtp.send_message(message)
+    except HostAdminError:
+        raise
+    except Exception as exc:
+        raise HostAdminError("Mail gönderilemedi.", status_code=502) from exc
+    logger.info("host mail sent recipients=%s", len(cleaned))
+    return {"ok": True, "sent": True, "recipients": cleaned}
 
 
 def save_smtp_password(password: Optional[str]) -> None:
@@ -411,7 +472,7 @@ def _desktop_dirs() -> list[tuple[str, Path]]:
     for child in root.iterdir():
         if not child.is_dir():
             continue
-        if child.name.strip().lower() in _SKIP_USERS:
+        if child.name.strip().lower() in _SKIP_USERS or is_hidden_list_account(child.name):
             continue
         desktop = child / "Desktop"
         if desktop.is_dir():
@@ -789,13 +850,13 @@ def _backup_windows_users() -> list[str]:
 
         for row in list_local_users().get("users") or []:
             name = str((row or {}).get("username") or "").strip()
-            if name and name not in names:
+            if name and name not in names and not is_hidden_list_account(name):
                 names.append(name)
     except Exception:
         pass
     if not names:
         for user, _desktop in _desktop_dirs():
-            if user not in names:
+            if user not in names and not is_hidden_list_account(user):
                 names.append(user)
     return names
 

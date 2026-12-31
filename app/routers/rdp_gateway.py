@@ -112,9 +112,9 @@ async def rdp_ws(websocket: WebSocket) -> None:
             await websocket.send_bytes(build_rdcleanpath_error(1, 401))
             await websocket.close()
             return
-        from app.clients.rdp_guard import mark_gateway_connect
+        from app.clients.rdp_guard import mark_gateway_connect, request_via_lanly
 
-        mark_gateway_connect()
+        mark_gateway_connect(via_lanly=request_via_lanly(websocket))
         host, port = parse_destination(str(grant["destination"]))
         if host not in _LOOPBACK:
             await websocket.send_bytes(build_rdcleanpath_error(1, 403))

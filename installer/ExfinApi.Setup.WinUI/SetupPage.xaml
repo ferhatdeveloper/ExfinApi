@@ -11,7 +11,7 @@
         </Grid.RowDefinitions>
         <StackPanel Spacing="4" Margin="0,0,0,12">
             <TextBlock Text="API kurulum" Style="{StaticResource TitleTextBlockStyle}" />
-            <TextBlock Text="Firma, MSSQL, Object ve servis aynı pencereden kaydedilir." Opacity="0.75" />
+            <TextBlock Text="Firma, MSSQL dataset, Object ve servis aynı pencereden kaydedilir. Veri kaynağı MSSQL'dir; satırlar yerelde kopyalanmaz." Opacity="0.75" TextWrapping="Wrap" />
         </StackPanel>
         <Pivot Grid.Row="1">
             <PivotItem Header="Firma">
@@ -31,25 +31,52 @@
             <PivotItem Header="MSSQL">
                 <Grid Margin="0,12,0,0">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="140" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <ListView x:Name="ConnectionList" SelectionChanged="ConnectionList_SelectionChanged" />
-                    <StackPanel Grid.Row="1" Spacing="8" Margin="0,12,0,0">
-                        <TextBox x:Name="ConnNameBox" Header="Dataset adı" />
-                        <TextBox x:Name="ConnCodeBox" Header="Dataset kodu" />
-                        <TextBox x:Name="MssqlHostBox" Header="MSSQL host" />
-                        <TextBox x:Name="MssqlPortBox" Header="Port" Text="1433" />
-                        <TextBox x:Name="MssqlDbBox" Header="Database" />
-                        <TextBox x:Name="MssqlUserBox" Header="Kullanıcı" Text="sa" />
-                        <PasswordBox x:Name="MssqlPassBox" Header="Şifre" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Ekle" Click="AddConnection_Click" />
-                            <Button Content="Güncelle" Click="UpdateConnection_Click" />
-                            <Button Content="Sil" Click="RemoveConnection_Click" />
-                            <Button Content="MSSQL test" Click="TestConnection_Click" />
+                    <TextBlock TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,8"
+                               Text="Birden fazla MSSQL dataset ekleyin. SQL aynı makinedeyse 127.0.0.1, uzaksa DB IP ve 1433 kullanın. Test sonucu listede görünür. Varsayılan satır servis başlangıç bağlantısıdır." />
+                    <ListView x:Name="ConnectionList" Grid.Row="1" SelectionChanged="ConnectionList_SelectionChanged" />
+                    <ScrollViewer Grid.Row="2" Margin="0,12,0,0">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ConnNameBox" Header="Dataset adı" />
+                                <TextBox x:Name="ConnCodeBox" Grid.Column="1" Header="Dataset kodu" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="MssqlHostBox" Header="MSSQL host" />
+                                <TextBox x:Name="MssqlPortBox" Grid.Column="1" Header="Port" Text="1433" />
+                                <TextBox x:Name="MssqlDbBox" Grid.Column="2" Header="Database" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="MssqlUserBox" Header="Kullanıcı" Text="sa" />
+                                <PasswordBox x:Name="MssqlPassBox" Grid.Column="1" Header="Şifre" />
+                            </Grid>
+                            <TextBlock x:Name="MssqlResultText" TextWrapping="Wrap" Opacity="0.85" Text="MSSQL test sonucu burada görünür." />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="Ekle" Click="AddConnection_Click" />
+                                <Button Content="Güncelle" Click="UpdateConnection_Click" />
+                                <Button Content="Sil" Click="RemoveConnection_Click" />
+                                <Button Content="Varsayılan yap" Click="DefaultConnection_Click" />
+                                <Button Content="MSSQL test" Style="{StaticResource AccentButtonStyle}" Click="TestConnection_Click" />
+                                <Button Content="Sunucudan veri çek" Click="Refresh_Click" />
+                            </StackPanel>
                         </StackPanel>
-                    </StackPanel>
+                    </ScrollViewer>
                 </Grid>
             </PivotItem>
             <PivotItem Header="Object">
@@ -63,26 +90,28 @@
                 </StackPanel>
             </PivotItem>
             <PivotItem Header="API">
-                <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
-                    <TextBox x:Name="ApiPortBox" Header="API port" Text="8000" />
-                    <TextBox x:Name="ApiKeyBox" Header="API anahtarı" />
-                    <TextBox x:Name="PublicUrlBox" Header="Yayın adresi" IsReadOnly="True" />
-                    <ToggleSwitch x:Name="ServiceSwitch" Header="Windows servisi kur" IsOn="True" />
-                    <ToggleSwitch x:Name="AuthSwitch" Header="Kimlik doğrulama" IsOn="True" />
-                    <ToggleSwitch x:Name="FirewallSwitch" Header="Firewall aç" IsOn="True" />
-                    <ToggleSwitch x:Name="TunnelSwitch" Header="lanly.app tüneli" IsOn="True" />
-                    <ToggleSwitch x:Name="RedisSwitch" Header="Redis" />
-                    <TextBox x:Name="RedisBox" Header="Redis URL" />
-                    <ToggleSwitch x:Name="RabbitSwitch" Header="RabbitMQ" />
-                    <TextBox x:Name="RabbitBox" Header="RabbitMQ URL" />
-                </StackPanel>
+                <ScrollViewer>
+                    <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
+                        <TextBox x:Name="ApiPortBox" Header="API port" Text="8000" />
+                        <TextBox x:Name="ApiKeyBox" Header="API anahtarı" />
+                        <TextBox x:Name="PublicUrlBox" Header="Yayın adresi" IsReadOnly="True" />
+                        <ToggleSwitch x:Name="ServiceSwitch" Header="Windows servisi kur" IsOn="True" />
+                        <ToggleSwitch x:Name="AuthSwitch" Header="Kimlik doğrulama" IsOn="True" />
+                        <ToggleSwitch x:Name="FirewallSwitch" Header="Firewall aç" IsOn="True" />
+                        <ToggleSwitch x:Name="TunnelSwitch" Header="lanly.app tüneli" IsOn="True" />
+                        <ToggleSwitch x:Name="RedisSwitch" Header="Redis" />
+                        <TextBox x:Name="RedisBox" Header="Redis URL" />
+                        <ToggleSwitch x:Name="RabbitSwitch" Header="RabbitMQ" />
+                        <TextBox x:Name="RabbitBox" Header="RabbitMQ URL" />
+                    </StackPanel>
+                </ScrollViewer>
             </PivotItem>
         </Pivot>
         <StackPanel Grid.Row="2" Spacing="8" Margin="0,12,0,0">
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" Opacity="0.75" />
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button Content="Kaydet ve kur" Style="{StaticResource AccentButtonStyle}" Click="Save_Click" />
-                <Button Content="Veri güncelle" Click="Refresh_Click" />
+                <Button Content="Sunucudan veri çek" Click="Refresh_Click" />
                 <Button Content="Sürüm" Click="Update_Click" />
                 <Button Content="Giriş" Click="Login_Click" />
             </StackPanel>

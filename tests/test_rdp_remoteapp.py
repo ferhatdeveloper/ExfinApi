@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 import unittest
@@ -20,8 +21,15 @@ from app.clients.rdp_cleanpath import (
 )
 from app.clients.rdp_sessions import consume_session, create_session, peek_session, reset_sessions
 from app.clients.windows_host import HostAdminError
-from app.clients.windows_remoteapp import alias_from_name, list_remote_apps, normalize_alias
+from app.clients.windows_remoteapp import (
+    alias_from_name,
+    licensing_mode_label,
+    list_remote_apps,
+    normalize_alias,
+    split_license_servers,
+)
 from app.clients.windows_app_scan import exe_from_display_icon, list_remoteapp_candidates, should_skip_exe
+from app.clients.windows_remoteapp_browse import list_remoteapp_browse
 from app.clients.windows_user_files import resolve_under, sanitize_relpath
 from app.routers.host_admin import router as host_router
 from app.routers.rdp_gateway import router as rdp_router
@@ -91,6 +99,39 @@ class RemoteAppHostTests(unittest.TestCase):
         with self.assertRaises(HostAdminError) as scan_ctx:
             list_remoteapp_candidates()
         self.assertEqual(scan_ctx.exception.status_code, 501)
+        with self.assertRaises(HostAdminError) as browse_ctx:
+            list_remoteapp_browse()
+        self.assertEqual(browse_ctx.exception.status_code, 501)
+
+    def test_browse_lists_folders_and_exes_inside_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "Suite"
+            app_dir.mkdir()
+            exe = app_dir / "Suite.exe"
+            exe.write_bytes(b"MZ")
+            (app_dir / "readme.txt").write_text("skip", encoding="utf-8")
+            roots = [tmp]
+            top = list_remoteapp_browse("", roots=roots, require_windows=False)
+            self.assertTrue(top["root_list"])
+            self.assertEqual(top["entries"][0]["path"], os.path.normpath(tmp))
+            listed = list_remoteapp_browse(tmp, roots=roots, require_windows=False)
+            names = {row["name"]: row["kind"] for row in listed["entries"]}
+            self.assertEqual(names.get("Suite"), "dir")
+            self.assertNotIn("readme.txt", names)
+            nested = list_remoteapp_browse(str(app_dir), roots=roots, require_windows=False)
+            nested_names = {row["name"]: row["kind"] for row in nested["entries"]}
+            self.assertEqual(nested_names.get("Suite.exe"), "exe")
+            self.assertEqual(os.path.normpath(nested["parent"]), os.path.normpath(tmp))
+
+    def test_browse_rejects_path_outside_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(HostAdminError) as traversal:
+                list_remoteapp_browse(os.path.join(tmp, ".."), roots=[tmp], require_windows=False)
+            self.assertEqual(traversal.exception.status_code, 400)
+            outside = str(Path(tmp).resolve().parent)
+            with self.assertRaises(HostAdminError) as denied:
+                list_remoteapp_browse(outside, roots=[tmp], require_windows=False)
+            self.assertEqual(denied.exception.status_code, 403)
 
 
 class RemoteAppHttpTests(unittest.TestCase):
@@ -117,6 +158,7 @@ class RemoteAppHttpTests(unittest.TestCase):
     def test_remoteapp_requires_auth(self) -> None:
         self.assertEqual(self.client.get("/api/v1/host/remoteapp").status_code, 401)
         self.assertEqual(self.client.get("/api/v1/host/remoteapp/candidates").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/host/remoteapp/browse").status_code, 401)
         self.assertEqual(self.client.get("/api/v1/host/remoteapp/icon", params={"path": r"C:\Windows\System32\notepad.exe"}).status_code, 401)
         self.assertEqual(self.client.get("/api/v1/host/rdp").status_code, 401)
 
@@ -124,6 +166,7 @@ class RemoteAppHttpTests(unittest.TestCase):
         headers = self._admin_headers()
         listed = self.client.get("/api/v1/host/remoteapp", headers=headers)
         candidates = self.client.get("/api/v1/host/remoteapp/candidates", headers=headers)
+        browse = self.client.get("/api/v1/host/remoteapp/browse", headers=headers)
         rdp = self.client.get("/api/v1/host/rdp", headers=headers)
         session = self.client.post(
             "/api/v1/host/rdp/sessions",
@@ -133,6 +176,7 @@ class RemoteAppHttpTests(unittest.TestCase):
         if sys.platform != "win32":
             self.assertEqual(listed.status_code, 501)
             self.assertEqual(candidates.status_code, 501)
+            self.assertEqual(browse.status_code, 501)
             self.assertEqual(rdp.status_code, 501)
             self.assertEqual(session.status_code, 501)
         else:
@@ -154,6 +198,13 @@ class RemoteAppHttpTests(unittest.TestCase):
             params={"path": r"C:\Windows\System32\notepad.txt"},
         )
         self.assertEqual(bad.status_code, 400)
+
+    def test_unpublish_requires_confirm(self) -> None:
+        r = self.client.delete(
+            "/api/v1/host/remoteapp/Notepad",
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(r.status_code, 400)
 
     def test_publish_requires_confirm(self) -> None:
         r = self.client.post(
@@ -234,6 +285,20 @@ class AppScanHelperTests(unittest.TestCase):
         self.assertTrue(should_skip_exe(r"C:\Program Files\App\unins000.exe"))
         self.assertTrue(should_skip_exe(r"C:\Program Files\App\setup.exe"))
         self.assertFalse(should_skip_exe(r"C:\Windows\System32\notepad.exe"))
+
+
+class RdpLicenseReadTests(unittest.TestCase):
+    def test_split_license_servers(self) -> None:
+        self.assertEqual(
+            split_license_servers("rds1.local, rds2.local;rds1.local"),
+            ["rds1.local", "rds2.local"],
+        )
+        self.assertEqual(split_license_servers(""), [])
+
+    def test_licensing_mode_label(self) -> None:
+        self.assertEqual(licensing_mode_label(4), "Kullanıcı başına")
+        self.assertEqual(licensing_mode_label(2), "Aygıt başına")
+        self.assertIsNone(licensing_mode_label(None))
 
 
 class UserFilePathTests(unittest.TestCase):

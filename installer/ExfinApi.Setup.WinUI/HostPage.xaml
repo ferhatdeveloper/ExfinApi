@@ -62,6 +62,12 @@
             <PivotItem Header="RDP koruma">
                 <StackPanel Spacing="10" Margin="0,12,0,0" MaxWidth="720">
                     <TextBlock x:Name="GuardText" TextWrapping="Wrap" />
+                    <CheckBox x:Name="GuardSkipLocalBox"
+                              Content="Yerel ve doğrudan bağlantılar onay istemeden açık kalsın"
+                              Checked="GuardSkipLocal_Changed"
+                              Unchecked="GuardSkipLocal_Changed" />
+                    <TextBlock TextWrapping="Wrap"
+                               Text="Açıkken LAN, yerel ve doğrudan RDP korumaya takılmaz. Kapalıyken bu bağlantılar da onay ister. lanly.app bağlantıları koruma açıkken her zaman onay ister." />
                     <ListView x:Name="GuardList" Height="220" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Content="Yenile" Click="RefreshGuard_Click" />
@@ -84,14 +90,64 @@
                 </StackPanel>
             </PivotItem>
             <PivotItem Header="Yedekleme">
-                <StackPanel Spacing="10" Margin="0,12,0,0">
-                    <TextBlock x:Name="BackupText" TextWrapping="Wrap" />
-                    <ListView x:Name="BackupList" Height="240" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="Yenile" Click="RefreshBackup_Click" />
-                        <Button Content="Yedek al" Click="RunBackup_Click" />
+                <ScrollViewer Margin="0,12,0,0">
+                    <StackPanel Spacing="12" MaxWidth="920">
+                        <TextBlock Text="SQL yedeği alınır, ziplenir, Google Drive veya klasöre yüklenir. Google yetkisi tarayıcıdaki web girişi ile alınır." TextWrapping="Wrap" Opacity="0.8" />
+                        <TextBlock x:Name="BackupText" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="16">
+                            <CheckBox x:Name="BackupEnabledBox" Content="Periyodik yedekleme" />
+                            <CheckBox x:Name="BackupSqlBox" Content="SQL yedeği" IsChecked="True" />
+                            <CheckBox x:Name="BackupDesktopBox" Content="Masaüstü yedeği" />
+                        </StackPanel>
+                        <TextBlock Text="SQL veritabanları" Opacity="0.75" />
+                        <ListView x:Name="BackupDbList" Height="120" SelectionMode="Multiple" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="140" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="BackupScheduleBox" Header="Periyot" SelectedIndex="3">
+                                <ComboBoxItem Content="Kapalı" />
+                                <ComboBoxItem Content="Saatlik" />
+                                <ComboBoxItem Content="6 saatte bir" />
+                                <ComboBoxItem Content="Günlük" />
+                                <ComboBoxItem Content="Haftalık" />
+                            </ComboBox>
+                            <NumberBox x:Name="BackupHourBox" Grid.Column="1" Header="Günlük saat" Minimum="0" Maximum="23" Value="2" SpinButtonPlacementMode="Compact" />
+                            <NumberBox x:Name="BackupKeepBox" Grid.Column="2" Header="Sakla (adet)" Minimum="1" Maximum="90" Value="14" SpinButtonPlacementMode="Compact" />
+                        </Grid>
+                        <TextBlock Text="Hedefler" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <ListView x:Name="BackupList" Height="120" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="BackupFolderBox" Header="Klasör yolu" PlaceholderText="C:\Yedek" />
+                            <Button Grid.Column="1" Content="Klasör ekle" VerticalAlignment="Bottom" Click="AddBackupFolder_Click" />
+                        </Grid>
+                        <TextBlock Text="Google Drive girişi" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock x:Name="GoogleStatusText" TextWrapping="Wrap" Text="Google: kullanıcı seçin" />
+                        <ComboBox x:Name="GoogleUserBox" Header="Windows kullanıcısı" SelectionChanged="GoogleUser_SelectionChanged" />
+                        <TextBox x:Name="GoogleClientIdBox" Header="Google Cloud masaüstü OAuth Client ID" />
+                        <PasswordBox x:Name="GoogleClientSecretBox" Header="Client secret" PlaceholderText="Kayıtlıysa boş bırakın" />
+                        <ComboBox x:Name="GoogleFolderBox" Header="Bu kullanıcının Drive klasörü" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Google ile giriş" Style="{StaticResource AccentButtonStyle}" Click="GoogleLogin_Click" />
+                            <Button Content="Çıkış" Click="GoogleDisconnect_Click" />
+                            <Button Content="Klasörleri yükle" Click="GoogleFolders_Click" />
+                            <Button Content="Drive hedefine ekle" Click="GoogleAddDest_Click" />
+                        </StackPanel>
+                        <TextBlock Text="Yedek dosyaları" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <ListView x:Name="BackupFileList" Height="140" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Yenile" Click="RefreshBackup_Click" />
+                            <Button Content="Planı kaydet" Click="SaveBackupPlan_Click" />
+                            <Button Content="Yedek al ve Drive'a yükle" Style="{StaticResource AccentButtonStyle}" Click="RunBackup_Click" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
+                </ScrollViewer>
             </PivotItem>
             <PivotItem Header="Eklentiler">
                 <StackPanel Spacing="10" Margin="0,12,0,0">
@@ -114,6 +170,9 @@
                 </StackPanel>
             </PivotItem>
         </Pivot>
-        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,12,0,0" TextWrapping="Wrap" Opacity="0.75" />
+        <StackPanel Grid.Row="2" Spacing="8" Margin="0,12,0,0">
+            <TextBlock x:Name="StatusText" TextWrapping="Wrap" Opacity="0.75" />
+            <Button Content="Sunucudan veri çek" HorizontalAlignment="Left" Click="RefreshData_Click" />
+        </StackPanel>
     </Grid>
 </Page>

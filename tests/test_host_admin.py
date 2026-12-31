@@ -19,7 +19,9 @@ from app.clients.windows_host import (
     HostAdminError,
     is_api_self_service,
     is_blocked_account,
+    is_hidden_list_account,
     is_critical_os_service,
+    list_local_users,
     list_sessions,
     list_windows_services,
     normalize_service_name,
@@ -123,6 +125,38 @@ class HostAdminUnitTests(unittest.TestCase):
         self.assertTrue(is_blocked_account(r"NT AUTHORITY\SYSTEM"))
         with self.assertRaises(HostAdminError):
             normalize_username("bad;user")
+
+    def test_hidden_list_accounts(self) -> None:
+        hidden = [
+            "Guest",
+            "DefaultAccount",
+            "WDAGUtilityAccount",
+            "__VMware_Conv_SA__",
+            "defaultuser0",
+            "defaultuser100000",
+            r"HOST\Guest",
+        ]
+        for name in hidden:
+            self.assertTrue(is_hidden_list_account(name), name)
+        for name in ("Administrator", "BAGDAD", "FERHAT", "MEPA", "SERKAN", "VELI"):
+            self.assertFalse(is_hidden_list_account(name), name)
+
+    def test_list_local_users_hides_system_accounts(self) -> None:
+        rows = [
+            {"username": "Administrator", "blocked": False},
+            {"username": "Guest", "blocked": False},
+            {"username": "DefaultAccount", "blocked": False},
+            {"username": "WDAGUtilityAccount", "blocked": False},
+            {"username": "__VMware_Conv_SA__", "blocked": False},
+            {"username": "FERHAT", "blocked": False},
+        ]
+        with patch("app.clients.windows_host._require_windows"), patch(
+            "app.clients.windows_host._net_user_enum", return_value=rows
+        ):
+            payload = list_local_users()
+        names = [row["username"] for row in payload["users"]]
+        self.assertEqual(names, ["Administrator", "FERHAT"])
+        self.assertEqual(payload["count"], 2)
 
     def test_service_names_and_flags(self) -> None:
         self.assertEqual(normalize_service_name("ExfinApi"), "ExfinApi")

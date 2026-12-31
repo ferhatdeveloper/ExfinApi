@@ -2,7 +2,8 @@
 
 Oturum listesi, bağlantı kesme, oturum kapatma, yeniden başlatma,
 yerel şifre, kurulu programlar, performans, Windows servisleri,
-Update, olay günlüğü, Defender, yedek ve ağ envanteri.
+Update, olay günlüğü, Defender, yedek ve ağ envanteri,
+kullanıcı taşıma dışa aktarma ve eksik hesap oluşturma.
 Yıkıcı işlemler confirm=true ister. Parola loglanmaz.
 """
 
@@ -42,6 +43,14 @@ from app.clients.windows_host import (
     status as host_status,
     stop_windows_service,
 )
+from app.clients.windows_user_migrate import (
+    create_local_user,
+    export_migration_users,
+    local_username,
+    skip_reason_for,
+    validate_migration_password,
+)
+from app.clients.windows_terminal_codes import refuse_terminal_copy, terminal_copy_status
 from app.clients.windows_app_scan import list_remoteapp_candidates
 from app.clients.windows_icon import host_icon_png
 from app.clients.windows_remoteapp import (
@@ -50,6 +59,7 @@ from app.clients.windows_remoteapp import (
     rdp_status,
     unpublish_remote_app,
 )
+from app.clients.windows_remoteapp_browse import list_remoteapp_browse
 from app.clients.windows_print import (
     ack_job as ack_print_job,
     ensure_printers,
@@ -81,7 +91,12 @@ from app.clients.logo_license import (
     save_sys_admin,
     start_renew as start_logo_license_renew,
 )
+from app.clients.logo_user_form import (
+    send_support_mail as send_logo_license_support_mail,
+    support_mail_draft as logo_license_support_mail,
+)
 from app.clients.google_drive import (
+    complete_google_login,
     disconnect_google,
     ensure_drive_folder,
     google_status,
@@ -178,6 +193,19 @@ class PasswordBody(BaseModel):
     confirm: bool = Field(False, description="true olmadan şifre değişmez")
 
 
+class CreateUserBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=80)
+    password: str = Field(..., min_length=1)
+    display_name: Optional[str] = Field(None, max_length=256)
+    disabled: bool = False
+    admin: bool = False
+    confirm: bool = Field(False, description="true olmadan kullanıcı oluşmaz")
+
+
+class TerminalCopyBody(BaseModel):
+    confirm: bool = Field(False, description="Yazma denemesi için true")
+
+
 class ServiceActionBody(BaseModel):
     confirm: bool = Field(False, description="stop/restart için true zorunlu")
     confirm_critical: bool = Field(
@@ -209,6 +237,10 @@ class BrowserRdpBody(BaseModel):
     platform: str = Field("", max_length=40)
 
 
+class RdpPrepareBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+
+
 class RdpGuardDeviceBody(BaseModel):
     device_id: str = Field("", max_length=80)
     device_name: str = Field("", max_length=120)
@@ -219,6 +251,11 @@ class RdpGuardDeviceBody(BaseModel):
 
 class RdpGuardEnableBody(BaseModel):
     enabled: bool
+    confirm: bool = False
+
+
+class RdpGuardSettingsBody(BaseModel):
+    skip_local_direct: bool
     confirm: bool = False
 
 
@@ -360,6 +397,72 @@ async def get_local_users(identity: dict = Depends(require_host_admin)) -> dict[
         raise
 
 
+@router.get("/users/export")
+async def get_migration_users(identity: dict = Depends(require_host_admin)) -> dict[str, Any]:
+    try:
+        return _with_server(export_migration_users(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/users")
+async def post_create_user(
+    body: CreateUserBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Kullanıcı oluşturmak için istek gövdesinde confirm=true gerekli.",
+        )
+    try:
+        name = local_username(body.username)
+        reason = skip_reason_for(name)
+        if reason:
+            raise HostAdminError(reason, status_code=403)
+        validate_migration_password(body.password)
+        result = create_local_user(
+            name,
+            body.password,
+            display_name=body.display_name,
+            disabled=body.disabled,
+            admin=body.admin,
+        )
+        logger.info(
+            "host_admin create user=%s created=%s actor=%s",
+            result.get("username"),
+            result.get("created"),
+            identity.get("sub"),
+        )
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/migration/terminals")
+async def get_terminal_copy_status(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    return _with_server(terminal_copy_status(), identity)
+
+
+@router.post("/migration/terminals")
+async def post_terminal_copy(
+    body: TerminalCopyBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Terminal kodu işlemi için istek gövdesinde confirm=true gerekli.",
+        )
+    payload = refuse_terminal_copy()
+    logger.info("host_admin terminal copy blocked actor=%s", identity.get("sub"))
+    raise HTTPException(status_code=409, detail=payload.get("message"))
+
+
 @router.post("/users/{username}/password")
 async def post_password(
     body: PasswordBody,
@@ -452,6 +555,42 @@ async def get_logo_license(
 ) -> dict[str, Any]:
     try:
         return _with_server(logo_license_overview(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/logo-license/support-mail")
+async def get_logo_license_support_mail(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        draft = logo_license_support_mail()
+        logger.info(
+            "host_admin logo license support mail draft actor=%s serial_count=%s",
+            identity.get("sub"),
+            len(draft.get("serials") or []),
+        )
+        return _with_server(draft, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/logo-license/support-mail")
+async def post_logo_license_support_mail(
+    body: ConfirmBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Lisans destek e-postası")
+    try:
+        result = send_logo_license_support_mail()
+        logger.info(
+            "host_admin logo license support mail sent actor=%s serial_count=%s",
+            identity.get("sub"),
+            len(result.get("serials") or []),
+        )
+        return _with_server(result, identity)
     except HostAdminError as e:
         _raise_host(e)
         raise
@@ -677,9 +816,25 @@ async def post_backup_mail_test(
 @router.get("/backup/google")
 async def get_backup_google(
     account: Optional[str] = Query(None),
+    code: Optional[str] = Query(None, max_length=2000),
+    state: Optional[str] = Query(None, max_length=200),
     identity: dict = Depends(require_host_admin),
 ) -> dict[str, Any]:
     try:
+        if (code or "").strip():
+            if not (account or "").strip():
+                raise HostAdminError("Windows kullanıcısı gerekli.", status_code=400)
+            result = complete_google_login(
+                account=account or "",
+                code=code or "",
+                state=state or "",
+            )
+            logger.info(
+                "host_admin google login completed account=%s actor=%s",
+                account,
+                identity.get("sub"),
+            )
+            return _with_server(result, identity)
         return _with_server(google_status(account), identity)
     except HostAdminError as e:
         _raise_host(e)
@@ -902,6 +1057,18 @@ async def get_remoteapp_candidates(identity: dict = Depends(require_host_admin))
         raise
 
 
+@router.get("/remoteapp/browse")
+async def get_remoteapp_browse(
+    identity: dict = Depends(require_host_admin),
+    path: str = Query("", max_length=512),
+) -> dict[str, Any]:
+    try:
+        return _with_server(list_remoteapp_browse(path), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
 @router.get("/remoteapp/icon")
 async def get_remoteapp_icon(
     identity: dict = Depends(require_host_admin),
@@ -972,6 +1139,35 @@ async def delete_remote_app(
         raise
 
 
+@router.post("/rdp/prepare")
+async def post_rdp_prepare(
+    body: RdpPrepareBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not is_windows():
+        raise HTTPException(
+            status_code=501,
+            detail="RDP oturum hazırlığı yalnızca Windows API sunucusunda çalışır.",
+        )
+    try:
+        username = normalize_username(body.username)
+        if is_blocked_account(username):
+            raise HostAdminError("Bu hesapla RDP oturumu açılamaz.", status_code=403)
+        from app.clients.rdp_session_reuse import prepare_user_rdp_session
+
+        result = prepare_user_rdp_session(username)
+        logger.info(
+            "host_admin rdp prepare user=%s keep=%s actor=%s",
+            username,
+            result.get("keep_session_id"),
+            identity.get("sub"),
+        )
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
 @router.post("/rdp/sessions")
 async def post_browser_rdp_session(
     body: BrowserRdpBody,
@@ -1005,7 +1201,7 @@ async def post_browser_rdp_session(
             if match is None:
                 raise HostAdminError(f"RemoteApp bulunamadı: {alias}", status_code=404)
             remoteapp_name = str(match.get("name") or alias)
-        from app.clients.rdp_guard import register_device
+        from app.clients.rdp_guard import register_device, request_via_lanly
 
         access = register_device(
             device_id=body.device_id,
@@ -1014,6 +1210,7 @@ async def post_browser_rdp_session(
             platform=body.platform,
             username=username,
             source="app",
+            via_lanly=request_via_lanly(request),
         )
         if not access.get("allowed"):
             raise HTTPException(
@@ -1034,6 +1231,12 @@ async def post_browser_rdp_session(
                 pass
         else:
             password = load_windows_password(username)
+        try:
+            from app.clients.rdp_session_reuse import prepare_user_rdp_session
+
+            prepare_user_rdp_session(username)
+        except Exception as exc:
+            logger.warning("rdp session reuse prepare failed user=%s err=%s", username, exc)
         grant = create_session(
             username=username,
             mode=mode,
@@ -1208,12 +1411,30 @@ async def post_rdp_guard_enable(
     return _with_server(set_enabled(body.enabled), identity)
 
 
+@router.post("/rdp/guard/settings")
+async def post_rdp_guard_settings(
+    body: RdpGuardSettingsBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="RDP koruma ayarını değiştirmek için confirm=true gerekli.")
+    from app.clients.rdp_guard import set_skip_local_direct
+
+    logger.warning(
+        "host_admin rdp guard skip_local_direct=%s actor=%s",
+        body.skip_local_direct,
+        identity.get("sub"),
+    )
+    return _with_server(set_skip_local_direct(body.skip_local_direct), identity)
+
+
 @router.post("/rdp/guard/register")
 async def post_rdp_guard_register(
     body: RdpGuardDeviceBody,
+    request: Request,
     identity: dict = Depends(require_host_admin),
 ) -> dict[str, Any]:
-    from app.clients.rdp_guard import register_device
+    from app.clients.rdp_guard import register_device, request_via_lanly
 
     result = register_device(
         device_id=body.device_id,
@@ -1222,6 +1443,7 @@ async def post_rdp_guard_register(
         platform=body.platform,
         username=body.username,
         source="app",
+        via_lanly=request_via_lanly(request),
     )
     return _with_server(result, identity)
 

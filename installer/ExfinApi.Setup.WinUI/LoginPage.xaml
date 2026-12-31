@@ -22,7 +22,7 @@
                 <Button x:Name="PrimaryButton" Content="Devam" Style="{StaticResource AccentButtonStyle}" Click="Primary_Click" />
                 <Button Content="Kurulumu aç" Click="Setup_Click" />
                 <Button Content="Sunucu" Click="Host_Click" />
-                <Button Content="Veri güncelle" Click="Refresh_Click" />
+                <Button Content="Sunucudan veri çek" Click="Refresh_Click" />
                 <Button Content="Sürüm" Click="Update_Click" />
             </StackPanel>
         </StackPanel>

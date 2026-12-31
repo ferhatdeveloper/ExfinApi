@@ -328,6 +328,8 @@ Kimlik: her host için ayrı admin JWT veya o sunucunun `API_KEY` değeri. Norma
 | GET | `/api/v1/host/antivirus` | Microsoft Defender durumu (kapatma yok) |
 | GET | `/api/v1/host/backups` | Windows Server Backup özeti; yoksa boş adaptör |
 | GET | `/api/v1/host/logo-license` | SYS yolu, kayıtlı yönetici (şifresiz), son yenileme sonucu |
+| GET | `/api/v1/host/logo-license/support-mail` | LogoUserForm.xml seri numaralarından lisans destek e-posta taslağı |
+| POST | `/api/v1/host/logo-license/support-mail` | Taslak onayından sonra kayıtlı SMTP ile gönder (`confirm=true`); ayar yoksa 409 |
 | PUT | `/api/v1/host/logo-license/credentials` | SYS yönetici kullanıcı/şifre (şifre yanıtta yok) |
 | POST | `/api/v1/host/logo-license/renew` | Lisans yenile (`confirm=true`); iş arka planda, sonuç GET ile okunur |
 | POST | `/api/v1/host/logo-license/restart-services` | Yenileme sonrası lisans/ürün servislerini yeniden başlat (`confirm=true`) |

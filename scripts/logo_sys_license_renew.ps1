@@ -196,6 +196,79 @@ function Escape-SendKeys([string]$Value) {
     return $escaped
 }
 
+function AltGr-Combo([string]$Letter) {
+    # Türkçe klavye: AltGr = Ctrl+Alt. SendKeys: ^ Ctrl, % Alt.
+    $ch = ([string]$Letter).Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($ch)) { return "" }
+    $ch = $ch.Substring(0, 1)
+    if (@("+", "^", "%", "~", "(", ")", "[", "]") -contains $ch) {
+        return ("^%{" + $ch + "}")
+    }
+    return ("^%" + $ch)
+}
+
+function Send-AltGrLetter([string]$Letter) {
+    $combo = AltGr-Combo $Letter
+    if ([string]::IsNullOrWhiteSpace($combo)) { return }
+    [System.Windows.Forms.SendKeys]::SendWait($combo)
+}
+
+function Send-LicenseRenewShortcut {
+    $letters = @("y", "l", "t")
+    for ($i = 0; $i -lt $letters.Count; $i++) {
+        Send-AltGrLetter $letters[$i]
+        if ($i -lt ($letters.Count - 1)) {
+            Start-Sleep -Milliseconds 250
+        } else {
+            Start-Sleep -Milliseconds 700
+        }
+    }
+}
+
+function Test-RenewPrompt {
+    foreach ($win in Get-RootWindows) {
+        $txt = Window-Text $win
+        if ([string]::IsNullOrWhiteSpace($txt)) { continue }
+        if ($txt -match '(?i)lisans yenileme|lisans yenileme işlemini|lisans yenileme islemini|şimdi yapmak|simdi yapmak|basariyla tamamland|başarıyla tamamland|kapatacak|tekrar çalıştır|tekrar calistir') {
+            return $true
+        }
+        if ($txt -match '(?i)121|baglanamadi|bağlanamadı|lisans.*(hata|error)|yenileme.*(hata|error)') {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Find-RenewErrorText {
+    foreach ($win in Get-RootWindows) {
+        $txt = Window-Text $win
+        if ([string]::IsNullOrWhiteSpace($txt)) { continue }
+        $sysRelated = $false
+        try {
+            $procId = [int]$win.Current.ProcessId
+            $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+            if ($null -ne $proc -and $proc.ProcessName -match '(?i)sys$') { $sysRelated = $true }
+        } catch { }
+        if ($txt -match '(?i)lisans|yenile|sistem|işletmen|isletmen') { $sysRelated = $true }
+        if ($sysRelated -and $txt -match '(?i)121|baglanamadi|bağlanamadı|lisans.*(hata|error)|yenileme.*(hata|error)') {
+            return $txt
+        }
+    }
+    return ""
+}
+
+function Test-LoginScreen($Window) {
+    if ($null -eq $Window) { return $false }
+    $edits = @(Find-Descendants $Window ([System.Windows.Automation.ControlType]::Edit))
+    $menus = @(Find-Descendants $Window ([System.Windows.Automation.ControlType]::MenuItem))
+    if ($edits.Count -ge 2 -and $menus.Count -eq 0) { return $true }
+    $blob = Window-Text $Window
+    if ($blob -match '(?i)kullan' -and $blob -match '(?i)şifre|sifre' -and $blob -match '(?i)giriş yap|giris yap') {
+        return $true
+    }
+    return $false
+}
+
 function Set-EditValue($Edit, [string]$Value) {
     try {
         $vp = $Edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -330,18 +403,43 @@ while ((Get-Date) -lt $deadline) {
         if ($txt -match '(?i)basariyla tamamland|başarıyla tamamland|yenileme işleminiz başarı') {
             $successSeen = $true
             $lastDialog = $txt
-            $null = Click-DialogOk
         } elseif ($txt -match '(?i)lisans yenileme işlemini|lisans yenileme islemini|şimdi yapmak|simdi yapmak') {
             $null = Click-DialogOk
         } elseif ($txt -match '(?i)kapatacak|tekrar çalıştır|tekrar calistir') {
             $null = Click-DialogOk
-        } elseif ($txt -match '(?i)lisans') {
+        } elseif (-not $successSeen -and $txt -match '(?i)lisans') {
             $clicked = Click-DialogOk
             if ($clicked) { $lastDialog = $clicked }
         }
     }
 
-    if ($successSeen) { break }
+    if ($successSeen) {
+        Start-Sleep -Milliseconds 1500
+        $errTxt = Find-RenewErrorText
+        if ($errTxt) {
+            $null = Click-DialogOk
+            Write-Result @{
+                ok = $false
+                status = "failed"
+                message = "Lisans yenileme hata verdi."
+                detail = ($errTxt.Substring(0, [Math]::Min(240, $errTxt.Length)))
+            }
+            exit 4
+        }
+        try {
+            if ($null -eq $win -or -not (Test-LoginScreen $win)) {
+                if ($null -ne $win) {
+                    $win.SetFocus()
+                    Start-Sleep -Milliseconds 150
+                }
+                Send-AltGrLetter "t"
+                Start-Sleep -Milliseconds 400
+                $messages.Add("ikinci_altgr_t")
+            }
+        } catch { }
+        $null = Click-DialogOk
+        break
+    }
     if ($null -eq $win) { continue }
 
     if (-not $loginDone) {
@@ -379,23 +477,37 @@ while ((Get-Date) -lt $deadline) {
     }
 
     if ($loginDone -and -not $renewClicked) {
-        $opened = Invoke-Named $win @("Yönetim", "Yonetim", "Dosya")
-        Start-Sleep -Milliseconds 400
-        $renew = Invoke-Named $win @("Lisans Yenileme", "Lisans yenileme")
-        if (-not $renew) {
-            try {
-                $win.SetFocus()
-                [System.Windows.Forms.SendKeys]::SendWait("%")
-                Start-Sleep -Milliseconds 200
-                [System.Windows.Forms.SendKeys]::SendWait("y")
-                Start-Sleep -Milliseconds 250
-                [System.Windows.Forms.SendKeys]::SendWait("l")
-            } catch { }
+        if (Test-LoginScreen $win) {
+            $loginDone = $false
+            continue
         }
+        $renew = $false
+        $opened = $false
+        try {
+            $win.SetFocus()
+            Start-Sleep -Milliseconds 150
+            Send-LicenseRenewShortcut
+            $renew = Test-RenewPrompt
+        } catch { }
         if (-not $renew) {
-            $null = Click-OcrPhrase $win @("Yönetim", "Yonetim")
+            $opened = Invoke-Named $win @("Yönetim", "Yonetim", "Dosya")
             Start-Sleep -Milliseconds 400
-            $renew = Click-OcrPhrase $win @("Lisans Yenileme", "Lisans yenileme")
+            $renew = Invoke-Named $win @("Lisans Yenileme", "Lisans yenileme")
+            if (-not $renew) {
+                try {
+                    $win.SetFocus()
+                    [System.Windows.Forms.SendKeys]::SendWait("%")
+                    Start-Sleep -Milliseconds 200
+                    [System.Windows.Forms.SendKeys]::SendWait("y")
+                    Start-Sleep -Milliseconds 250
+                    [System.Windows.Forms.SendKeys]::SendWait("l")
+                } catch { }
+            }
+            if (-not $renew) {
+                $null = Click-OcrPhrase $win @("Yönetim", "Yonetim")
+                Start-Sleep -Milliseconds 400
+                $renew = Click-OcrPhrase $win @("Lisans Yenileme", "Lisans yenileme")
+            }
         }
         if ($renew -or $opened) {
             $renewClicked = $true

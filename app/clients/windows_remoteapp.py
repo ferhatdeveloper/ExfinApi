@@ -22,6 +22,9 @@ _ALLOWLIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAp
 _APPS = _ALLOWLIST + r"\Applications"
 _TS = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
 _RDP_TCP = r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+_TS_POLICY = r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services"
+_LICENSE_SERVERS = r"SYSTEM\CurrentControlSet\Services\TermService\Parameters\LicenseServers"
+_LICENSING_CORE = r"SYSTEM\CurrentControlSet\Control\Terminal Server\RCM\Licensing Core"
 
 
 def normalize_alias(raw: str) -> str:
@@ -72,6 +75,90 @@ def _reg_dword(path: str, name: str, default: Optional[int] = None) -> Optional[
             winreg.CloseKey(key)
     except OSError:
         return default
+
+
+def split_license_servers(raw: str) -> list[str]:
+    names: list[str] = []
+    for part in re.split(r"[,;\s]+", raw or ""):
+        name = part.strip().strip("\\")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def licensing_mode_label(code: Optional[int]) -> Optional[str]:
+    if code is None:
+        return None
+    return {
+        2: "Aygıt başına",
+        4: "Kullanıcı başına",
+        5: "Kullanıcı başına",
+    }.get(int(code))
+
+
+def _reg_sz_path(path: str, name: str, default: str = "") -> str:
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
+        try:
+            return _reg_sz(key, name, default)
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return default
+
+
+def _license_server_names() -> list[str]:
+    import winreg
+
+    names = split_license_servers(_reg_sz_path(_TS_POLICY, "LicenseServers"))
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _LICENSE_SERVERS)
+    except OSError:
+        return names
+    try:
+        index = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(key, index)
+            except OSError:
+                break
+            index += 1
+            name = str(sub or "").strip()
+            if name and name not in names:
+                names.append(name)
+    finally:
+        winreg.CloseKey(key)
+    return names
+
+
+def _rdp_service_snapshot() -> dict[str, Any]:
+    try:
+        from app.clients.windows_host import _query_one_service
+
+        row = _query_one_service("TermService") or {}
+    except Exception as exc:
+        logger.warning("rdp service status failed: %s", type(exc).__name__)
+        row = {}
+    return {
+        "name": "TermService",
+        "display_name": row.get("display_name") or "Remote Desktop Services",
+        "status": row.get("status") or "unknown",
+    }
+
+
+def _rdp_license_snapshot() -> dict[str, Any]:
+    mode = _reg_dword(_TS_POLICY, "LicensingMode", None)
+    if mode is None:
+        mode = _reg_dword(_LICENSING_CORE, "LicensingMode", None)
+    servers = _license_server_names()
+    return {
+        "mode": mode,
+        "mode_label": licensing_mode_label(mode),
+        "servers": servers,
+        "configured": bool(servers),
+    }
 
 
 def _reg_sz(key: Any, name: str, default: str = "") -> str:
@@ -140,6 +227,8 @@ def rdp_status() -> dict[str, Any]:
         "nla": None if nla is None else bool(nla),
         "destination": f"127.0.0.1:{int(port)}",
         "connect": None if not public_ip else f"{public_ip}:{connect_port}",
+        "service": _rdp_service_snapshot(),
+        "license": _rdp_license_snapshot(),
     }
 
 

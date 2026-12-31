@@ -41,13 +41,22 @@ public sealed partial class SetupPage : Page
         RabbitBox.Text = _draft.RabbitUrl;
         RefreshConnections();
         StatusText.Text = "Kurulum dizini: " + ServiceHelper.InstallDir;
+        MssqlResultText.Text = _draft.Connections.Count == 0
+            ? "Henüz MSSQL dataset yok. Host ve database yazıp Ekle'ye basın, sonra MSSQL test yapın."
+            : "Listeden dataset seçin, MSSQL test veya Sunucudan veri çek kullanın.";
     }
 
     private void RefreshConnections()
     {
+        var selected = ConnectionList.SelectedIndex;
         ConnectionList.Items.Clear();
         foreach (var item in _draft.Connections)
-            ConnectionList.Items.Add(item.ListLabel);
+        {
+            var test = item.LastTestStatus == "ok" ? "OK" : (string.IsNullOrWhiteSpace(item.LastTestStatus) ? "—" : item.LastTestStatus);
+            ConnectionList.Items.Add($"{item.ListLabel}  ·  {item.MssqlHost}  ·  test {test}");
+        }
+        if (selected >= 0 && selected < ConnectionList.Items.Count)
+            ConnectionList.SelectedIndex = selected;
     }
 
     private void ConnectionList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -109,19 +118,46 @@ public sealed partial class SetupPage : Page
     {
         if (ConnectionList.SelectedIndex < 0) return;
         _draft.Connections.RemoveAt(ConnectionList.SelectedIndex);
+        if (_draft.Connections.Count > 0 && !_draft.Connections.Any(c => c.IsDefault))
+            _draft.Connections[0].IsDefault = true;
         RefreshConnections();
+    }
+
+    private async void DefaultConnection_Click(object sender, RoutedEventArgs e)
+    {
+        if (ConnectionList.SelectedIndex < 0 || ConnectionList.SelectedIndex >= _draft.Connections.Count)
+        {
+            await SetupDialog.Show("MSSQL", "Varsayılan yapılacak dataset seçin.");
+            return;
+        }
+        foreach (var item in _draft.Connections)
+            item.IsDefault = false;
+        _draft.Connections[ConnectionList.SelectedIndex].IsDefault = true;
+        RefreshConnections();
+        StatusText.Text = "Varsayılan dataset güncellendi.";
     }
 
     private async void TestConnection_Click(object sender, RoutedEventArgs e)
     {
-        var item = ConnectionList.SelectedIndex >= 0
+        var selected = ConnectionList.SelectedIndex >= 0 && ConnectionList.SelectedIndex < _draft.Connections.Count;
+        var item = selected
             ? ReadConnection(_draft.Connections[ConnectionList.SelectedIndex])
             : ReadConnection(null);
+        if (string.IsNullOrWhiteSpace(item.MssqlHost) || string.IsNullOrWhiteSpace(item.MssqlDatabase))
+        {
+            await SetupDialog.Show("MSSQL", "MSSQL host ve database gerekli.");
+            return;
+        }
+        StatusText.Text = "MSSQL test ediliyor...";
         var (ok, message) = ServiceHelper.TestMssql(
             item.MssqlHost, item.MssqlPort, item.MssqlDatabase, item.MssqlUser, item.MssqlPassword, item.MssqlDriver);
+        item.LastTestAt = DateTimeOffset.UtcNow.ToString("O");
+        item.LastTestStatus = ok ? "ok" : "fail";
+        if (selected)
+            RefreshConnections();
+        MssqlResultText.Text = message;
         StatusText.Text = message;
-        await SetupDialog.Show("MSSQL", message);
-        _ = ok;
+        await SetupDialog.Show(ok ? "MSSQL OK" : "MSSQL", message);
     }
 
     private async void RegisterDll_Click(object sender, RoutedEventArgs e)

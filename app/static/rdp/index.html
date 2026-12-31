@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Serveria</title>
   <link rel="icon" href="/rdp/brand/serveria-app-icon.png">
   <style>
@@ -162,7 +162,7 @@
     header.session .danger { background: var(--purple); color: white; }
     header.session .danger:disabled { opacity: .45; }
     #stage { display: none; height: 100%; background: #000; }
-    canvas { width: 100%; height: 100%; background: #000; outline: none; }
+    canvas { width: 100%; height: 100%; background: #000; outline: none; touch-action: none; }
     body.session { overflow: hidden; background: #000; }
     body.session #shell { display: none; }
     body.session header.session { display: none; }

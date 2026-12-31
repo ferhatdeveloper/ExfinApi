@@ -10,6 +10,7 @@ public sealed partial class HostPage : Page
     private readonly List<SessionRow> _sessions = new();
     private readonly List<ServiceRow> _services = new();
     private readonly List<GuardRow> _guardRows = new();
+    private bool _guardSkipSync;
 
     public HostPage()
     {
@@ -66,6 +67,11 @@ public sealed partial class HostPage : Page
     private async void RefreshGuard_Click(object sender, RoutedEventArgs e) => await RefreshGuardAsync();
     private async void RefreshLicense_Click(object sender, RoutedEventArgs e) => await RefreshLicenseAsync();
     private async void RefreshBackup_Click(object sender, RoutedEventArgs e) => await RefreshBackupAsync();
+    private async void RefreshData_Click(object sender, RoutedEventArgs e)
+    {
+        var port = HostAdminClient.ReadApiPort();
+        await DataRefreshHelper.RunInteractiveAsync(text => StatusText.Text = text, port);
+    }
     private async void RefreshAddons_Click(object sender, RoutedEventArgs e) => await RefreshAddonsAsync();
     private async void AdminLogin_Click(object sender, RoutedEventArgs e) => await PromptAdminAsync();
     private async void LoadUsers_Click(object sender, RoutedEventArgs e) => await LoadUsersAsync();
@@ -228,7 +234,15 @@ public sealed partial class HostPage : Page
         }
         using var doc = HostAdminClient.Parse(body);
         var enabled = doc?.RootElement.TryGetProperty("enabled", out var en) == true && en.ValueKind == JsonValueKind.True;
-        GuardText.Text = enabled ? "RDP koruma açık." : "RDP koruma kapalı.";
+        var skipLocal = !(doc?.RootElement.TryGetProperty("skip_local_direct", out var skipEl) == true && skipEl.ValueKind == JsonValueKind.False);
+        _guardSkipSync = true;
+        GuardSkipLocalBox.IsChecked = skipLocal;
+        _guardSkipSync = false;
+        GuardText.Text = enabled
+            ? (skipLocal
+                ? "RDP koruma açık. lanly.app bağlantıları onay ister; yerel ve doğrudan açık kalır."
+                : "RDP koruma açık. Tüm RDP bağlantıları onay ister.")
+            : "RDP koruma kapalı.";
         if (doc?.RootElement.TryGetProperty("pending", out var pending) == true && pending.ValueKind == JsonValueKind.Array)
         {
             foreach (var el in pending.EnumerateArray())
@@ -246,7 +260,7 @@ public sealed partial class HostPage : Page
 
     private async void EnableGuard_Click(object sender, RoutedEventArgs e)
     {
-        if (!await SetupDialog.Confirm("RDP koruma", "RDP koruma açılsın mı?"))
+        if (!await SetupDialog.Confirm("RDP koruma", "RDP koruma açılsın mı? lanly.app bağlantıları onay ister."))
             return;
         var (ok, body, status) = await HostAdminClient.SendAsync(
             _auth, HttpMethod.Post, "/api/v1/host/rdp/guard/enable", new { enabled = true, confirm = true });
@@ -260,6 +274,20 @@ public sealed partial class HostPage : Page
             return;
         var (ok, body, status) = await HostAdminClient.SendAsync(
             _auth, HttpMethod.Post, "/api/v1/host/rdp/guard/enable", new { enabled = false, confirm = true });
+        if (!ok) await SetupDialog.Show("RDP koruma", HostAdminClient.ErrorMessage(body, status));
+        await RefreshGuardAsync();
+    }
+
+    private async void GuardSkipLocal_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_guardSkipSync) return;
+        if (!await ProbeAsync()) return;
+        var skip = GuardSkipLocalBox.IsChecked == true;
+        var (ok, body, status) = await HostAdminClient.SendAsync(
+            _auth,
+            HttpMethod.Post,
+            "/api/v1/host/rdp/guard/settings",
+            new { skip_local_direct = skip, confirm = true });
         if (!ok) await SetupDialog.Show("RDP koruma", HostAdminClient.ErrorMessage(body, status));
         await RefreshGuardAsync();
     }
@@ -334,44 +362,7 @@ public sealed partial class HostPage : Page
         await RefreshLicenseAsync();
     }
 
-    private async Task RefreshBackupAsync()
-    {
-        if (!await ProbeAsync()) return;
-        var (ok, body, status) = await HostAdminClient.SendAsync(_auth, HttpMethod.Get, "/api/v1/host/backup/plan");
-        BackupList.Items.Clear();
-        if (!ok)
-        {
-            BackupText.Text = HostAdminClient.ErrorMessage(body, status);
-            return;
-        }
-        BackupText.Text = "Yedek planı alındı.";
-        using var doc = HostAdminClient.Parse(body);
-        if (doc?.RootElement.TryGetProperty("destinations", out var arr) == true && arr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var el in arr.EnumerateArray())
-                BackupList.Items.Add(Text(el, "kind", "type") + "  " + Text(el, "path", "name"));
-        }
-        var files = await HostAdminClient.SendAsync(_auth, HttpMethod.Get, "/api/v1/host/backup/files");
-        if (files.Ok)
-        {
-            using var fileDoc = HostAdminClient.Parse(files.Body);
-            if (fileDoc?.RootElement.TryGetProperty("files", out var fileArr) == true && fileArr.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var el in fileArr.EnumerateArray())
-                    BackupList.Items.Add(Text(el, "name", "id"));
-            }
-        }
-    }
-
-    private async void RunBackup_Click(object sender, RoutedEventArgs e)
-    {
-        if (!await SetupDialog.Confirm("Yedekleme", "Yedekleme başlatılsın mı?"))
-            return;
-        var (ok, body, status) = await HostAdminClient.SendAsync(
-            _auth, HttpMethod.Post, "/api/v1/host/backup/run", new { confirm = true });
-        StatusText.Text = ok ? "Yedekleme başladı." : HostAdminClient.ErrorMessage(body, status);
-        await RefreshBackupAsync();
-    }
+    // Yedekleme ve Google Drive: HostPage.Backup.cs
 
     private async Task RefreshAddonsAsync()
     {
