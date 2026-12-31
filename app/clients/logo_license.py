@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _RUNNING = False
+_ACL_DONE: set[str] = set()
 
 _SYS_PREFERRED = (
     "TigerWingsSys.exe",
@@ -82,12 +83,48 @@ def state_path() -> Path:
     return resolve_base_dir() / "data" / "logo_license_state.json"
 
 
+def work_dir() -> Path:
+    override = (os.environ.get("EXFIN_LICENSE_WORK_DIR") or "").strip()
+    if override:
+        root = Path(override)
+    elif is_windows():
+        root = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "ExfinApi" / "license"
+    else:
+        root = resolve_base_dir() / "data"
+    root.mkdir(parents=True, exist_ok=True)
+    _grant_users_modify(root)
+    return root
+
+
 def job_path() -> Path:
-    return resolve_base_dir() / "data" / "logo_license_job.json"
+    return work_dir() / "logo_license_job.json"
 
 
 def result_path() -> Path:
-    return resolve_base_dir() / "data" / "logo_license_result.json"
+    return work_dir() / "logo_license_result.json"
+
+
+def fallback_result_path() -> Path:
+    return Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp") / "exfin_license_result.json"
+
+
+def _grant_users_modify(path: Path) -> None:
+    if not is_windows():
+        return
+    key = str(path)
+    if key in _ACL_DONE:
+        return
+    try:
+        subprocess.run(
+            ["icacls", str(path), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=0x08000000,
+        )
+        _ACL_DONE.add(key)
+    except Exception as exc:
+        logger.debug("license work dir acl skipped: %s", type(exc).__name__)
 
 
 def script_path() -> Path:
@@ -114,6 +151,35 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
+
+
+def _write_result(payload: dict[str, Any]) -> None:
+    try:
+        _write_json(result_path(), payload)
+        return
+    except OSError as exc:
+        logger.warning("license result write failed: %s", type(exc).__name__)
+    try:
+        _write_json(fallback_result_path(), payload)
+    except OSError as exc:
+        logger.warning("license fallback result write failed: %s", type(exc).__name__)
+
+
+def _read_result() -> dict[str, Any]:
+    result = _read_json(result_path())
+    if result:
+        return result
+    return _read_json(fallback_result_path())
+
+
+def _write_progress(message: str) -> None:
+    _write_result(
+        {
+            "ok": False,
+            "status": "running",
+            "message": message,
+        }
+    )
 
 
 def load_state() -> dict[str, Any]:
@@ -315,9 +381,10 @@ def overview() -> dict[str, Any]:
     sys_exe = find_sys_exe(folder)
     creds = public_credentials()
     session = interactive_session() if is_windows() else None
+    session_active = bool(session and str(session.get("state") or "") == "Active")
     state = load_state()
-    ready = bool(sys_exe and creds.get("has_password") and (session or not is_windows()))
-    if is_windows() and not session:
+    ready = bool(sys_exe and creds.get("has_password") and (session_active or not is_windows()))
+    if is_windows() and not session_active:
         ready = False
     return {
         "ok": True,
@@ -528,8 +595,8 @@ def _run_powershell(job_file: Path) -> dict[str, Any]:
         timeout=180,
         creationflags=0x08000000 if is_windows() else 0,
     )
-    result = _read_json(result_path())
-    if result:
+    result = _read_result()
+    if result and result.get("status") in ("success", "failed"):
         return result
     err = (completed.stderr or completed.stdout or "").strip()
     return {
@@ -540,21 +607,43 @@ def _run_powershell(job_file: Path) -> dict[str, Any]:
     }
 
 
+def _run_ui(job: dict[str, Any]) -> Optional[dict[str, Any]]:
+    try:
+        from app.clients.logo_license_ui import run_sys_renew, ui_available
+    except Exception as exc:
+        logger.info("sys ui module unavailable: %s", type(exc).__name__)
+        return None
+    if not ui_available():
+        return None
+    _write_progress("SYS masaüstü otomasyonu başladı.")
+    return run_sys_renew(job, progress=_write_progress)
+
+
 def run_worker(job_file: str) -> int:
     path = Path(job_file)
     job = _read_json(path)
     result: dict[str, Any]
+    ui_result = None
     try:
-        result = _run_powershell(path)
+        ui_result = _run_ui(job)
     except Exception as exc:
-        result = {
-            "ok": False,
-            "status": "failed",
-            "message": "Lisans yenileme yardımcısı çalışamadı.",
-            "detail": type(exc).__name__,
-        }
+        logger.warning("sys ui renew crashed: %s", type(exc).__name__)
+        ui_result = None
+    if ui_result is not None:
+        result = ui_result
+    else:
+        try:
+            result = _run_powershell(path)
+        except Exception as exc:
+            result = {
+                "ok": False,
+                "status": "failed",
+                "message": "Lisans yenileme yardımcısı çalışamadı.",
+                "detail": type(exc).__name__,
+            }
     result["finished_at"] = _utc_now()
-    _write_json(result_path(), result)
+    result.pop("password", None)
+    _write_result(result)
     try:
         if path.is_file():
             path.unlink()
@@ -593,10 +682,15 @@ def _finish_job(result: dict[str, Any]) -> None:
     )
 
 
-def _watch_result(timeout_sec: int = 190) -> None:
+def _watch_result(timeout_sec: int = 210) -> None:
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
-        result = _read_json(result_path())
+        result = _read_result()
+        if result.get("status") == "running" and result.get("message"):
+            state = load_state()
+            if state.get("running"):
+                state["message"] = str(result.get("message") or state.get("message") or "")
+                save_state(state)
         if result.get("status") in ("success", "failed") and result.get("finished_at"):
             _finish_job(result)
             return
@@ -639,20 +733,27 @@ def start_renew() -> dict[str, Any]:
             )
         session = interactive_session()
         current = _current_session_id()
-        if current == 0 and session is None:
+        session_active = bool(session and str(session.get("state") or "") == "Active")
+        if current == 0 and not session_active:
+            state_label = str((session or {}).get("state") or "yok")
             raise HostAdminError(
-                "Sunucuda açık Windows oturumu yok. Lisans yenileme için masaüstü oturumu gerekli.",
+                "Lisans yenileme için Windows masaüstü oturumu Active olmalı. "
+                f"Şu anki oturum: {state_label}. RDP ile bağlanıp tekrar deneyin.",
                 status_code=409,
             )
 
-        if result_path().is_file():
-            result_path().unlink()
+        for stale in (result_path(), fallback_result_path()):
+            try:
+                if stale.is_file():
+                    stale.unlink()
+            except OSError:
+                pass
         job = {
             "sys_exe": str(sys_exe),
             "username": user,
             "password": password,
             "result_path": str(result_path()),
-            "timeout_sec": 150,
+            "timeout_sec": 160,
             "source": source,
         }
         _write_json(job_path(), job)

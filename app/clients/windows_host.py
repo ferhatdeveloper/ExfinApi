@@ -7,6 +7,7 @@ Parola asla loglanmaz.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +346,7 @@ def performance_snapshot(*, top: int = 12) -> dict[str, Any]:
     disks = _disk_status()
     uptime = _uptime_sec()
     processes = _top_processes(n) if n else []
+    net_in_bps, net_out_bps = _network_bps(sample_sec=0.18)
     return {
         "ok": True,
         "hostname": platform.node(),
@@ -353,6 +355,8 @@ def performance_snapshot(*, top: int = 12) -> dict[str, Any]:
         "memory": mem,
         "disks": disks,
         "top_processes": processes,
+        "net_in_bps": net_in_bps,
+        "net_out_bps": net_out_bps,
     }
 
 
@@ -382,9 +386,20 @@ def is_critical_os_service(name: str) -> bool:
 
 def list_windows_services() -> dict[str, Any]:
     _require_windows()
-    rows = _enum_services()
-    if rows is None:
-        rows = _sc_query_services()
+    rows = None
+    try:
+        rows = _enum_services(include_start_type=True)
+    except Exception as exc:
+        logger.warning("service enum failed: %s", type(exc).__name__)
+        rows = None
+    if not rows:
+        try:
+            rows = _sc_query_services()
+        except Exception as exc:
+            logger.warning("service sc query failed: %s", type(exc).__name__)
+            rows = []
+    if not rows:
+        raise HostAdminError("Windows servis listesi alınamadı.", status_code=500)
     rows.sort(key=lambda r: (r.get("display_name") or r.get("name") or "").lower())
     return {
         "ok": True,
@@ -400,8 +415,14 @@ def start_windows_service(name: str) -> dict[str, Any]:
     svc = normalize_service_name(name)
     _sc_control("start", svc)
     info = _query_one_service(svc)
-    logger.info("host service start name=%s state=%s", svc, (info or {}).get("status"))
-    return {"ok": True, "action": "start", "service": info or {"name": svc}}
+    status = str((info or {}).get("status") or "")
+    logger.info("host service start name=%s state=%s", svc, status)
+    return {
+        "ok": True,
+        "action": "start",
+        "service": info or {"name": svc},
+        "message": f"{svc} durumu: {status or 'bilinmiyor'}",
+    }
 
 
 def stop_windows_service(
@@ -419,8 +440,14 @@ def stop_windows_service(
         )
     _sc_control("stop", svc)
     info = _query_one_service(svc)
-    logger.warning("host service stop name=%s state=%s", svc, (info or {}).get("status"))
-    return {"ok": True, "action": "stop", "service": info or {"name": svc}}
+    status = str((info or {}).get("status") or "")
+    logger.warning("host service stop name=%s state=%s", svc, status)
+    return {
+        "ok": True,
+        "action": "stop",
+        "service": info or {"name": svc},
+        "message": f"{svc} durumu: {status or 'bilinmiyor'}",
+    }
 
 
 def restart_windows_service(
@@ -438,8 +465,14 @@ def restart_windows_service(
         )
     _restart_service_now(svc)
     info = _query_one_service(svc)
-    logger.warning("host service restart name=%s state=%s", svc, (info or {}).get("status"))
-    return {"ok": True, "action": "restart", "service": info or {"name": svc}}
+    status = str((info or {}).get("status") or "")
+    logger.warning("host service restart name=%s state=%s", svc, status)
+    return {
+        "ok": True,
+        "action": "restart",
+        "service": info or {"name": svc},
+        "message": f"{svc} durumu: {status or 'bilinmiyor'}",
+    }
 
 
 def schedule_api_self_service_action(
@@ -945,6 +978,68 @@ def _filetime_int(ft: Any) -> int:
     return (int(ft.dwHighDateTime) << 32) | int(ft.dwLowDateTime)
 
 
+def _network_bps(*, sample_sec: float = 0.18) -> Tuple[int, int]:
+    """Adaptör toplamı: iki örnek, delta*8/saniye. Loopback hariç. Hata → (0, 0)."""
+    try:
+        wait_ms = max(50, int(round(float(sample_sec) * 1000.0)))
+        script = rf"""
+$ErrorActionPreference = 'Stop'
+function Get-ExfinAdapterByteTotals {{
+  $rx = [int64]0
+  $tx = [int64]0
+  foreach ($s in @(Get-NetAdapterStatistics)) {{
+    $name = [string]$s.Name
+    if ($name -match '(?i)loopback') {{ continue }}
+    try {{ $rx += [int64]$s.ReceivedBytes }} catch {{}}
+    try {{ $tx += [int64]$s.SentBytes }} catch {{}}
+  }}
+  return @{{ rx = $rx; tx = $tx }}
+}}
+$first = Get-ExfinAdapterByteTotals
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+Start-Sleep -Milliseconds {wait_ms}
+$second = Get-ExfinAdapterByteTotals
+$sw.Stop()
+@{{
+  rx1 = [int64]$first.rx
+  tx1 = [int64]$first.tx
+  rx2 = [int64]$second.rx
+  tx2 = [int64]$second.tx
+  elapsed_sec = [double]$sw.Elapsed.TotalSeconds
+}} | ConvertTo-Json -Compress
+"""
+        completed = _run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ],
+            timeout=20,
+        )
+        if completed.returncode != 0:
+            logger.debug("network bps powershell exit=%s", completed.returncode)
+            return 0, 0
+        text = (completed.stdout or "").strip()
+        if not text:
+            return 0, 0
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            return 0, 0
+        elapsed = float(data.get("elapsed_sec") or 0.0)
+        if elapsed <= 0:
+            return 0, 0
+        rx_delta = max(0, int(data.get("rx2") or 0) - int(data.get("rx1") or 0))
+        tx_delta = max(0, int(data.get("tx2") or 0) - int(data.get("tx1") or 0))
+        return int(rx_delta * 8 / elapsed), int(tx_delta * 8 / elapsed)
+    except Exception as exc:
+        logger.debug("network bps sample failed: %s", type(exc).__name__)
+        return 0, 0
+
+
 def _cpu_percent(*, sample_sec: float = 0.18) -> Optional[float]:
     import ctypes
     from ctypes import wintypes
@@ -1175,7 +1270,7 @@ def _service_row(
     }
 
 
-def _enum_services() -> Optional[list[dict[str, Any]]]:
+def _enum_services(*, include_start_type: bool = True) -> Optional[list[dict[str, Any]]]:
     try:
         import ctypes
         from ctypes import wintypes
@@ -1273,19 +1368,114 @@ def _enum_services() -> Optional[list[dict[str, Any]]]:
         if not ok:
             logger.debug("EnumServicesStatusExW failed err=%s", ctypes.GetLastError())
             return None
-        arr = ctypes.cast(buf, ctypes.POINTER(ENUM_SERVICE_STATUS_PROCESSW))
-        for i in range(int(returned.value)):
-            item = arr[i]
-            name = item.lpServiceName or ""
-            display = item.lpDisplayName or name
-            state = int(item.ServiceStatusProcess.dwCurrentState)
-            pid = int(item.ServiceStatusProcess.dwProcessId)
-            start_type = _query_start_type(advapi, scm, name, SERVICE_QUERY_CONFIG)
-            if name:
-                rows.append(_service_row(name, display, state, start_type, pid))
+        rows.extend(
+            _parse_enum_service_buffer(
+                buf,
+                int(returned.value),
+                advapi,
+                scm,
+                include_start_type=include_start_type,
+            )
+        )
+    except Exception as exc:
+        logger.warning("service enum parse failed: %s", type(exc).__name__)
+        return None
     finally:
         advapi.CloseServiceHandle(scm)
     return rows
+
+
+def _parse_enum_service_buffer(
+    buf: Any,
+    count: int,
+    advapi: Any,
+    scm: Any,
+    *,
+    include_start_type: bool,
+) -> list[dict[str, Any]]:
+    """EnumServicesStatusExW tamponunu yapı boyutuyla oku; hizalama kayması 500 üretmesin."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SERVICE_STATUS_PROCESS(ctypes.Structure):
+        _fields_ = [
+            ("dwServiceType", wintypes.DWORD),
+            ("dwCurrentState", wintypes.DWORD),
+            ("dwControlsAccepted", wintypes.DWORD),
+            ("dwWin32ExitCode", wintypes.DWORD),
+            ("dwServiceSpecificExitCode", wintypes.DWORD),
+            ("dwCheckPoint", wintypes.DWORD),
+            ("dwWaitHint", wintypes.DWORD),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwServiceFlags", wintypes.DWORD),
+        ]
+
+    class ENUM_SERVICE_STATUS_PROCESSW(ctypes.Structure):
+        _fields_ = [
+            ("lpServiceName", wintypes.LPWSTR),
+            ("lpDisplayName", wintypes.LPWSTR),
+            ("ServiceStatusProcess", SERVICE_STATUS_PROCESS),
+        ]
+
+    stride = ctypes.sizeof(ENUM_SERVICE_STATUS_PROCESSW)
+    raw = buf.raw
+    rows: list[dict[str, Any]] = []
+    SERVICE_QUERY_CONFIG = 0x0001
+    for i in range(max(0, count)):
+        offset = i * stride
+        chunk = raw[offset : offset + stride]
+        if len(chunk) < stride:
+            break
+        item = ENUM_SERVICE_STATUS_PROCESSW.from_buffer_copy(chunk)
+        name = item.lpServiceName or ""
+        display = item.lpDisplayName or name
+        if not name:
+            continue
+        start_type = (
+            _query_start_type(advapi, scm, name, SERVICE_QUERY_CONFIG)
+            if include_start_type
+            else None
+        )
+        rows.append(
+            _service_row(
+                name,
+                display,
+                int(item.ServiceStatusProcess.dwCurrentState),
+                start_type,
+                int(item.ServiceStatusProcess.dwProcessId),
+            )
+        )
+    return rows
+
+
+def _query_config_summary(advapi: Any, handle: Any) -> Tuple[Optional[int], str]:
+    import ctypes
+    from ctypes import wintypes
+
+    class QUERY_SERVICE_CONFIGW(ctypes.Structure):
+        _fields_ = [
+            ("dwServiceType", wintypes.DWORD),
+            ("dwStartType", wintypes.DWORD),
+            ("dwErrorControl", wintypes.DWORD),
+            ("lpBinaryPathName", wintypes.LPWSTR),
+            ("lpLoadOrderGroup", wintypes.LPWSTR),
+            ("dwTagId", wintypes.DWORD),
+            ("lpDependencies", wintypes.LPWSTR),
+            ("lpServiceStartName", wintypes.LPWSTR),
+            ("lpDisplayName", wintypes.LPWSTR),
+        ]
+
+    try:
+        needed = wintypes.DWORD(0)
+        advapi.QueryServiceConfigW(handle, None, 0, ctypes.byref(needed))
+        size = max(int(needed.value), ctypes.sizeof(QUERY_SERVICE_CONFIGW) + 2048)
+        buf = ctypes.create_string_buffer(size)
+        if not advapi.QueryServiceConfigW(handle, buf, size, ctypes.byref(needed)):
+            return None, ""
+        cfg = ctypes.cast(buf, ctypes.POINTER(QUERY_SERVICE_CONFIGW)).contents
+        return int(cfg.dwStartType), str(cfg.lpDisplayName or "")
+    except Exception:
+        return None, ""
 
 
 def _query_start_type(advapi: Any, scm: Any, name: str, access: int) -> Optional[int]:
@@ -1326,16 +1516,100 @@ def _query_start_type(advapi: Any, scm: Any, name: str, access: int) -> Optional
 
 
 def _query_one_service(name: str) -> Optional[dict[str, Any]]:
+    row = _query_service_status(name)
+    if row:
+        return row
     listed = []
     try:
-        listed = list_windows_services().get("services") or []
-    except HostAdminError:
-        return None
+        listed = _enum_services(include_start_type=False) or []
+    except Exception:
+        listed = []
     key = service_key(name)
-    for row in listed:
-        if service_key(str(row.get("name") or "")) == key:
-            return row
+    for item in listed:
+        if service_key(str(item.get("name") or "")) == key:
+            return item
     return {"name": name}
+
+
+def _query_service_status(name: str) -> Optional[dict[str, Any]]:
+    if not is_windows():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return None
+    try:
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    except Exception:
+        return None
+
+    SC_MANAGER_CONNECT = 0x0001
+    SERVICE_QUERY_CONFIG = 0x0001
+    SERVICE_QUERY_STATUS = 0x0004
+    SC_STATUS_PROCESS_INFO = 0
+
+    class SERVICE_STATUS_PROCESS(ctypes.Structure):
+        _fields_ = [
+            ("dwServiceType", wintypes.DWORD),
+            ("dwCurrentState", wintypes.DWORD),
+            ("dwControlsAccepted", wintypes.DWORD),
+            ("dwWin32ExitCode", wintypes.DWORD),
+            ("dwServiceSpecificExitCode", wintypes.DWORD),
+            ("dwCheckPoint", wintypes.DWORD),
+            ("dwWaitHint", wintypes.DWORD),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwServiceFlags", wintypes.DWORD),
+        ]
+
+    advapi.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+    advapi.OpenSCManagerW.restype = wintypes.HANDLE
+    advapi.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+    advapi.OpenServiceW.restype = wintypes.HANDLE
+    scm = advapi.OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
+    if not scm:
+        return None
+    handle = None
+    try:
+        handle = advapi.OpenServiceW(
+            scm,
+            name,
+            SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG,
+        )
+        if not handle:
+            return None
+        status = SERVICE_STATUS_PROCESS()
+        needed = wintypes.DWORD(0)
+        advapi.QueryServiceStatusEx.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi.QueryServiceStatusEx.restype = wintypes.BOOL
+        if not advapi.QueryServiceStatusEx(
+            handle,
+            SC_STATUS_PROCESS_INFO,
+            ctypes.byref(status),
+            ctypes.sizeof(status),
+            ctypes.byref(needed),
+        ):
+            return None
+        start_type, display = _query_config_summary(advapi, handle)
+        return _service_row(
+            name,
+            display or name,
+            int(status.dwCurrentState),
+            start_type,
+            int(status.dwProcessId),
+        )
+    except Exception:
+        return None
+    finally:
+        if handle:
+            advapi.CloseServiceHandle(handle)
+        advapi.CloseServiceHandle(scm)
 
 
 def _sc_query_services() -> list[dict[str, Any]]:
@@ -1379,11 +1653,6 @@ def _sc_query_services() -> list[dict[str, Any]]:
             current = rebuilt
     if current.get("name"):
         rows.append(current)
-    for row in rows:
-        st = _sc_start_type(str(row.get("name") or ""))
-        if st is not None:
-            row["start_type_code"] = st
-            row["start_type"] = _START_TYPES.get(st, "")
     return rows
 
 
@@ -1438,15 +1707,10 @@ def _wait_service_state(name: str, *, want_running: bool, timeout_sec: float) ->
     while time.time() < deadline:
         info = None
         try:
-            rows = _enum_services() or []
-            key = service_key(name)
-            for row in rows:
-                if service_key(str(row.get("name") or "")) == key:
-                    info = row
-                    break
+            info = _query_one_service(name)
         except Exception:
             info = None
-        if info and str(info.get("status") or "") == target:
+        if info and str(info.get("status") or "").lower() == target.lower():
             return
         time.sleep(0.4)
     # Zaman aşımı öldürücü değil; sc başarılıysa devam

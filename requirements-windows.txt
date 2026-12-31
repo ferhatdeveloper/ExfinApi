@@ -1,3 +1,5 @@
 # Windows Service + optional Logo Object COM
 # pip install -r requirements.txt -r requirements-windows.txt
 pywin32==308
+pywinauto==0.6.9
+comtypes==1.4.10

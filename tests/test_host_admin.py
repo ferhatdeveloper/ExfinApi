@@ -9,6 +9,8 @@ import sys
 import time
 import unittest
 from base64 import urlsafe_b64encode
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,10 +24,12 @@ from app.clients.windows_host import (
     list_windows_services,
     normalize_service_name,
     normalize_username,
+    performance_snapshot,
     restart_server,
     restart_windows_service,
     set_local_password,
     status,
+    _network_bps,
 )
 from app.config import get_settings
 from app.middleware.host_admin import identity_is_host_admin
@@ -84,6 +88,34 @@ class HostAdminUnitTests(unittest.TestCase):
         with self.assertRaises(HostAdminError) as ctx2:
             restart_windows_service("ExfinApiWorker")
         self.assertEqual(ctx2.exception.status_code, 501)
+
+    def test_non_windows_performance_raise(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows host")
+        with self.assertRaises(HostAdminError) as ctx:
+            performance_snapshot(top=0)
+        self.assertEqual(ctx.exception.status_code, 501)
+
+    def test_network_bps_from_adapter_delta(self) -> None:
+        payload = {
+            "rx1": 1000,
+            "tx1": 2000,
+            "rx2": 1250,
+            "tx2": 2100,
+            "elapsed_sec": 0.25,
+        }
+        fake = SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+        with patch("app.clients.windows_host._run", return_value=fake):
+            net_in, net_out = _network_bps(sample_sec=0.18)
+        self.assertEqual(net_in, int(250 * 8 / 0.25))
+        self.assertEqual(net_out, int(100 * 8 / 0.25))
+
+    def test_network_bps_failure_returns_zero(self) -> None:
+        fake = SimpleNamespace(returncode=1, stdout="", stderr="Get-NetAdapterStatistics failed")
+        with patch("app.clients.windows_host._run", return_value=fake):
+            self.assertEqual(_network_bps(), (0, 0))
+        with patch("app.clients.windows_host._run", side_effect=OSError("powershell missing")):
+            self.assertEqual(_network_bps(), (0, 0))
 
     def test_username_and_blocked(self) -> None:
         self.assertEqual(normalize_username("Administrator"), "Administrator")
@@ -212,6 +244,41 @@ class HostAdminHttpTests(unittest.TestCase):
                 self.assertEqual(authed.status_code, 501, path)
             else:
                 self.assertIn(authed.status_code, (200, 400, 403), path)
+
+    def test_performance_json_includes_network_bps(self) -> None:
+        snap = {
+            "ok": True,
+            "hostname": "lab-host",
+            "uptime_sec": 12,
+            "cpu_percent": 1.5,
+            "memory": {"percent": 10},
+            "disks": [],
+            "top_processes": [],
+            "net_in_bps": 8000,
+            "net_out_bps": 1600,
+        }
+        with patch("app.routers.host_admin.performance_snapshot", return_value=snap):
+            r = self.client.get("/api/v1/host/performance", headers=self._admin_headers())
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertIn("net_in_bps", body)
+        self.assertIn("net_out_bps", body)
+        self.assertEqual(body["net_in_bps"], 8000)
+        self.assertEqual(body["net_out_bps"], 1600)
+        self.assertIsInstance(body["net_in_bps"], int)
+        self.assertIsInstance(body["net_out_bps"], int)
+
+    def test_performance_requires_windows_when_unmocked(self) -> None:
+        r = self.client.get("/api/v1/host/performance", headers=self._admin_headers())
+        if sys.platform != "win32":
+            self.assertEqual(r.status_code, 501)
+        else:
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertIn("net_in_bps", body)
+            self.assertIn("net_out_bps", body)
+            self.assertIsInstance(body["net_in_bps"], int)
+            self.assertIsInstance(body["net_out_bps"], int)
 
 
 if __name__ == "__main__":

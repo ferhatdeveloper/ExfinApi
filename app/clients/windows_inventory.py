@@ -154,44 +154,207 @@ $rows = $rows | Sort-Object occurred_at -Descending | Select-Object -First {cap}
     return data
 
 
+def decode_av_product_state(state: Any) -> dict[str, Any]:
+    """Security Center productState: gerçek zamanlı koruma ve imza durumu."""
+    try:
+        value = int(state)
+    except (TypeError, ValueError):
+        return {"realtime_enabled": None, "health": "unknown"}
+    hexed = f"{value:06x}"
+    realtime = hexed[2:4] in {"10", "11"}
+    signatures_current = hexed[4:6] == "00"
+    if not realtime:
+        health = "disabled"
+    elif not signatures_current:
+        health = "stale_signatures"
+    else:
+        health = "ok"
+    return {"realtime_enabled": realtime, "health": health}
+
+
+def normalize_antivirus(data: dict[str, Any]) -> dict[str, Any]:
+    products: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in _as_list(data.get("products")):
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("product_name") or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        products.append(dict(raw))
+    if not products:
+        name = str(data.get("product_name") or "").strip()
+        if name:
+            products.append(
+                {
+                    "product_name": name,
+                    "realtime_enabled": data.get("realtime_enabled"),
+                    "engine_version": data.get("engine_version"),
+                    "product_version": data.get("product_version"),
+                    "signature_age_hours": data.get("signature_age_hours"),
+                    "health": data.get("health"),
+                    "source": data.get("source") or "defender",
+                }
+            )
+    primary = next((row for row in products if row.get("realtime_enabled") is True), None)
+    if primary is None and products:
+        primary = products[0]
+    out = dict(data)
+    out["ok"] = True
+    out["products"] = products
+    out["count"] = len(products)
+    if primary is None:
+        out["product_name"] = None
+        out["health"] = data.get("health") or "unavailable"
+        out["detail"] = data.get("detail") or "Kayıtlı antivirüs bulunamadı."
+        return out
+    out["product_name"] = primary.get("product_name")
+    out["realtime_enabled"] = primary.get("realtime_enabled")
+    out["engine_version"] = primary.get("engine_version")
+    out["product_version"] = primary.get("product_version")
+    out["signature_age_hours"] = primary.get("signature_age_hours")
+    out["health"] = primary.get("health") or data.get("health")
+    return out
+
+
 def antivirus_status() -> dict[str, Any]:
     data = _ps_json(
         r"""
 $ErrorActionPreference = 'SilentlyContinue'
-$mp = Get-MpComputerStatus
-if (-not $mp) {
-  @{
-    ok = $true
-    product_name = $null
-    realtime_enabled = $null
-    engine_version = $null
-    signature_age_hours = $null
-    health = 'unavailable'
-    detail = 'Microsoft Defender durumu okunamadı.'
-  } | ConvertTo-Json -Compress
-  return
+$found = New-Object System.Collections.ArrayList
+
+function Test-AvName([string]$name) {
+  foreach ($row in $found) {
+    if ($row.product_name -and $row.product_name.ToString().ToLower() -eq $name.ToLower()) { return $true }
+  }
+  return $false
 }
-$health = 'ok'
-if (-not $mp.AntivirusEnabled) { $health = 'disabled' }
-elseif (-not $mp.RealTimeProtectionEnabled) { $health = 'realtime_off' }
-elseif ([int]$mp.AntivirusSignatureAge -gt 7) { $health = 'stale_signatures' }
+
+function Add-Av([string]$name, $realtime, [string]$health, $engine, $version, $sigHours, [string]$source) {
+  if (-not $name) { return }
+  if (Test-AvName $name) { return }
+  [void]$found.Add(@{
+    product_name = [string]$name
+    realtime_enabled = $realtime
+    health = [string]$health
+    engine_version = $engine
+    product_version = $version
+    signature_age_hours = $sigHours
+    source = [string]$source
+  })
+}
+
+foreach ($ns in @('root/SecurityCenter2', 'root/SecurityCenter')) {
+  foreach ($product in @(Get-CimInstance -Namespace $ns -ClassName AntiVirusProduct)) {
+    if (-not $product) { continue }
+    $name = [string]$product.displayName
+    $state = 0
+    try { $state = [int]$product.productState } catch { $state = 0 }
+    $hex = '{0:x6}' -f $state
+    $rt = $hex.Substring(2, 2)
+    $sig = $hex.Substring(4, 2)
+    $enabled = ($rt -eq '10' -or $rt -eq '11')
+    $health = 'ok'
+    if (-not $enabled) { $health = 'disabled' }
+    elseif ($sig -ne '00') { $health = 'stale_signatures' }
+    Add-Av $name $enabled $health $null $null $null 'security_center'
+  }
+}
+
+$mp = Get-MpComputerStatus
+if ($mp) {
+  $health = 'ok'
+  if (-not $mp.AntivirusEnabled) { $health = 'disabled' }
+  elseif (-not $mp.RealTimeProtectionEnabled) { $health = 'realtime_off' }
+  elseif ([int]$mp.AntivirusSignatureAge -gt 7) { $health = 'stale_signatures' }
+  $defender = $null
+  foreach ($row in $found) {
+    if (([string]$row.product_name) -match 'Defender') { $defender = $row; break }
+  }
+  if ($defender) {
+    $defender.realtime_enabled = [bool]$mp.RealTimeProtectionEnabled
+    $defender.engine_version = [string]$mp.AMEngineVersion
+    $defender.product_version = [string]$mp.AMProductVersion
+    $defender.signature_age_hours = [int]$mp.AntivirusSignatureAge * 24
+    $defender.health = $health
+  } else {
+    Add-Av 'Microsoft Defender' ([bool]$mp.RealTimeProtectionEnabled) $health ([string]$mp.AMEngineVersion) ([string]$mp.AMProductVersion) ([int]$mp.AntivirusSignatureAge * 24) 'defender'
+  }
+}
+
+$serviceMap = @{
+  'WinDefend' = 'Microsoft Defender'
+  'Sense' = 'Microsoft Defender for Endpoint'
+  'ekrn' = 'ESET'
+  'avp' = 'Kaspersky'
+  'SepMasterService' = 'Symantec Endpoint Protection'
+  'McShield' = 'McAfee'
+  'SAVService' = 'Sophos'
+  'VSSERV' = 'Bitdefender'
+}
+foreach ($svcName in @($serviceMap.Keys)) {
+  $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+  if (-not $svc) { continue }
+  $label = [string]$serviceMap[$svcName]
+  $known = $false
+  foreach ($row in $found) {
+    $current = ([string]$row.product_name).ToLower()
+    if ($current -eq $label.ToLower()) { $known = $true; break }
+    if ($label -eq 'Microsoft Defender' -and $current.Contains('defender') -and -not $current.Contains('endpoint')) { $known = $true; break }
+  }
+  if ($known) { continue }
+  $running = $svc.Status -eq 'Running'
+  Add-Av $label $running $(if ($running) { 'ok' } else { 'disabled' }) $null $null $null 'service'
+}
+
+if ($found.Count -eq 0) {
+  $needles = @('antivirus', 'anti-virus', 'endpoint protection', 'eset', 'kaspersky', 'bitdefender', 'sophos', 'norton', 'mcafee', 'trend micro', 'crowdstrike', 'sentinelone', 'malwarebytes', 'avast')
+  $paths = @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  foreach ($item in @(Get-ItemProperty $paths)) {
+    $name = [string]$item.DisplayName
+    if (-not $name) { continue }
+    $low = $name.ToLower()
+    $hit = $false
+    foreach ($needle in $needles) {
+      if ($low.Contains($needle)) { $hit = $true; break }
+    }
+    if ($hit) { Add-Av $name $null 'unknown' $null ([string]$item.DisplayVersion) $null 'installed' }
+  }
+}
+
+$primary = $null
+foreach ($row in $found) {
+  if ($row.realtime_enabled -eq $true) { $primary = $row; break }
+}
+if (-not $primary -and $found.Count -gt 0) { $primary = $found[0] }
+
 @{
   ok = $true
-  product_name = 'Microsoft Defender'
-  realtime_enabled = [bool]$mp.RealTimeProtectionEnabled
-  engine_version = [string]$mp.AMEngineVersion
-  product_version = [string]$mp.AMProductVersion
-  signature_age_hours = [int]$mp.AntivirusSignatureAge * 24
-  signature_age_days = [int]$mp.AntivirusSignatureAge
-  health = $health
-  antivirus_enabled = [bool]$mp.AntivirusEnabled
-} | ConvertTo-Json -Compress
+  count = [int]$found.Count
+  products = @($found)
+  product_name = $(if ($primary) { $primary.product_name } else { $null })
+  realtime_enabled = $(if ($primary) { $primary.realtime_enabled } else { $null })
+  engine_version = $(if ($primary) { $primary.engine_version } else { $null })
+  product_version = $(if ($primary) { $primary.product_version } else { $null })
+  signature_age_hours = $(if ($primary) { $primary.signature_age_hours } else { $null })
+  health = $(if ($primary) { $primary.health } else { 'unavailable' })
+  antivirus_enabled = $(if ($mp) { [bool]$mp.AntivirusEnabled } else { $null })
+  detail = $(if ($found.Count -eq 0) { 'Kayıtlı antivirüs bulunamadı.' } else { $null })
+} | ConvertTo-Json -Compress -Depth 6
 """,
-        timeout=25,
+        timeout=35,
     )
     if not isinstance(data, dict):
         raise HostAdminError("Antivirüs durumu okunamadı.")
-    return data
+    data["products"] = _as_list(data.get("products"))
+    return normalize_antivirus(data)
 
 
 def backup_status() -> dict[str, Any]:

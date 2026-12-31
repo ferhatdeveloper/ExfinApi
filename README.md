@@ -318,7 +318,7 @@ Kimlik: her host için ayrı admin JWT veya o sunucunun `API_KEY` değeri. Norma
 | POST | `/api/v1/host/users/{username}/password` | Yerel şifre (`confirm=true`; parola yanıtta yok) |
 | GET | `/api/v1/host/programs` | Kurulu programlar (Uninstall 32/64, varsa exe yolu) |
 | GET | `/api/v1/host/remoteapp/candidates` | RemoteApp için uygulama adı + tam exe yolu |
-| GET | `/api/v1/host/performance` | CPU, RAM, disk, uptime, üst süreçler |
+| GET | `/api/v1/host/performance` | CPU, RAM, disk, uptime, üst süreçler, ağ `net_in_bps` / `net_out_bps` |
 | GET | `/api/v1/host/services` | Windows servisleri (ad, görünen ad, durum, start type) |
 | POST | `/api/v1/host/services/{name}/start` | Servisi başlat |
 | POST | `/api/v1/host/services/{name}/stop` | Servisi durdur (`confirm=true`; kritik OS için `confirm_critical=true`) |

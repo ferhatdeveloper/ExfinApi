@@ -875,7 +875,19 @@ public sealed partial class HostAdminForm : Form
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
-        _status.Text = title + " tamam.";
+        var nextStatus = "";
+        try
+        {
+            using var doc = HostAdminClient.Parse(body);
+            if (doc is not null
+                && doc.RootElement.TryGetProperty("service", out var svc)
+                && svc.TryGetProperty("status", out var st))
+                nextStatus = st.GetString() ?? "";
+        }
+        catch { }
+        _status.Text = string.IsNullOrWhiteSpace(nextStatus)
+            ? title + " tamam."
+            : title + " · " + nextStatus;
         if (row.ApiSelf && action != "start")
         {
             MessageBox.Show(

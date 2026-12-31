@@ -18,7 +18,10 @@ from app.clients.logo_license import (
     overview,
     save_sys_admin,
     start_renew,
+    work_dir,
 )
+from app.clients.logo_license_ui import escape_send_keys, public_result
+from app.clients.logo_license_vision import classify_screen, find_phrase_point, fold_text
 from app.clients.windows_host import HostAdminError
 from app.config import get_settings
 from app.routers.host_admin import router as host_router
@@ -76,6 +79,53 @@ class LogoLicenseUnitTests(unittest.TestCase):
         self.assertNotIn("password", creds)
         self.assertIn("has_password", creds)
         self.assertIn("job", data)
+
+    def test_escape_send_keys_keeps_password_literals(self) -> None:
+        self.assertEqual(escape_send_keys("a+b^c"), "a{+}b{^}c")
+        self.assertEqual(escape_send_keys("plain"), "plain")
+
+    def test_screen_text_classifies_renew_dialogs(self) -> None:
+        self.assertEqual(fold_text("Şifre"), "sifre")
+        self.assertEqual(
+            classify_screen("Lisans yenileme işleminiz başarıyla tamamlandı."),
+            "success",
+        )
+        self.assertEqual(
+            classify_screen("Lisans yenileme islemini simdi yapmak istiyor musunuz?"),
+            "confirm",
+        )
+        self.assertEqual(classify_screen("Kullanıcı  Şifre  Giriş"), "login")
+        self.assertEqual(classify_screen("Yönetim  Lisans Yenileme"), "main")
+
+    def test_ocr_words_find_menu_phrase(self) -> None:
+        point = find_phrase_point(
+            [
+                {"text": "Dosya", "x": 10, "y": 8, "w": 40, "h": 16},
+                {"text": "Yönetim", "x": 60, "y": 8, "w": 54, "h": 16},
+                {"text": "Lisans", "x": 70, "y": 40, "w": 42, "h": 16},
+                {"text": "Yenileme", "x": 116, "y": 40, "w": 60, "h": 16},
+            ],
+            ("Lisans Yenileme",),
+        )
+        self.assertEqual(point, (123, 48))
+
+    def test_public_result_strips_password(self) -> None:
+        cleaned = public_result(
+            {
+                "ok": False,
+                "status": "failed",
+                "password": "secret-pass",
+                "detail": "x" * 300,
+            }
+        )
+        self.assertNotIn("password", cleaned)
+        self.assertNotIn("secret-pass", json.dumps(cleaned))
+        self.assertEqual(len(cleaned["detail"]), 240)
+
+    def test_work_dir_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict("os.environ", {"EXFIN_LICENSE_WORK_DIR": tmp}):
+                self.assertEqual(work_dir(), Path(tmp))
 
     def test_renew_non_windows(self) -> None:
         if sys.platform == "win32":

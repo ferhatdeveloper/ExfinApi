@@ -775,6 +775,12 @@ async def get_services(identity: dict = Depends(require_host_admin)) -> dict[str
     except HostAdminError as e:
         _raise_host(e)
         raise
+    except Exception as e:
+        logger.exception("host_admin services list failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Windows servis listesi alınamadı ({type(e).__name__}).",
+        ) from e
 
 
 def _service_mutate_guards(name: str, body: ServiceActionBody, action: str) -> None:
