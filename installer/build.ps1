@@ -1,4 +1,4 @@
-# EXFIN Insight API — NSIS + WinForms Setup (RetailEX modeli)
+# EXFIN Insight API — NSIS + WinUI Setup (RetailEX modeli)
 #
 # Gereksinim (Windows build makinesi):
 #   - .NET 8 SDK
@@ -27,7 +27,7 @@ $OutFile = Join-Path $OutputDir $OutName
 Write-Host "== EXFIN API installer ==" -ForegroundColor Cyan
 Write-Host "Version: $Version"
 
-# 1) Payload (WinForms + API)
+# 1) Payload (WinUI + API)
 & (Join-Path $InstallerRoot "prepare-payload.ps1") -Version $Version
 if ($LASTEXITCODE -ne 0) { Write-Error "prepare-payload basarisiz" }
 
@@ -81,5 +81,5 @@ if (-not (Test-Path $OutFile)) { Write-Error "Cikti yok: $OutFile" }
 Write-Host ""
 Write-Host "OK: $OutFile" -ForegroundColor Green
 Write-Host "Bu EXE'yi ERP/MSSQL veri sunucusuna kopyalayip yonetici olarak calistirin."
-Write-Host "Kurulum sonrasi WinForms Setup (MSSQL + Object DLL) otomatik acilir."
+Write-Host "Kurulum sonrasi WinUI Setup (MSSQL + Object DLL) otomatik acilir."
 Write-Host "BI istemci: VITE_EXFIN_API_URL=http://<sunucu-ip>:8000"

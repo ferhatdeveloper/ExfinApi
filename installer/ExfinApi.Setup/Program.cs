@@ -9,6 +9,14 @@ static class Program
     static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        SetupDialog.ShowAsync = (title, text) =>
+        {
+            MessageBox.Show(text, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return Task.CompletedTask;
+        };
+        SetupDialog.ConfirmAsync = (title, text) =>
+            Task.FromResult(MessageBox.Show(text, title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes);
+        SetupDialog.ExitApp = Application.Exit;
 
         if (!IsElevated())
         {

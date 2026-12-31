@@ -21,7 +21,7 @@ from app.clients.logo_license import (
     work_dir,
 )
 from app.clients.logo_license_ui import escape_send_keys, public_result
-from app.clients.logo_license_vision import classify_screen, find_phrase_point, fold_text
+from app.clients.logo_license_vision import classify_screen, find_phrase_point, fold_text, looks_like_sys_login
 from app.clients.windows_host import HostAdminError
 from app.config import get_settings
 from app.routers.host_admin import router as host_router
@@ -95,6 +95,8 @@ class LogoLicenseUnitTests(unittest.TestCase):
             "confirm",
         )
         self.assertEqual(classify_screen("Kullanıcı  Şifre  Giriş"), "login")
+        self.assertTrue(looks_like_sys_login("Kullanıcı  Şifre  Dil  Giriş Yap  Vazgeç"))
+        self.assertFalse(looks_like_sys_login("Yönetim  Lisans Yenileme"))
         self.assertEqual(classify_screen("Yönetim  Lisans Yenileme"), "main")
 
     def test_ocr_words_find_menu_phrase(self) -> None:

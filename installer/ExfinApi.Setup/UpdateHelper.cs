@@ -134,7 +134,7 @@ public static class UpdateHelper
         Process.Start(psi);
     }
 
-    public static async Task RunInteractiveAsync(IWin32Window owner, Action<string>? setStatus)
+    public static async Task RunInteractiveAsync(Action<string>? setStatus)
     {
         setStatus?.Invoke("Guncelleme kontrol ediliyor...");
         ReleaseInfo? latest;
@@ -144,8 +144,8 @@ public static class UpdateHelper
         }
         catch (Exception ex)
         {
-            MessageBox.Show(owner, "Guncelleme listesi alinamadi:\n" + ex.Message, "Guncelle",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            await SetupDialog.Show("Guncelle", "Guncelleme listesi alinamadi:\n" + ex.Message)
+                .ConfigureAwait(true);
             setStatus?.Invoke("Guncelleme kontrolu basarisiz.");
             return;
         }
@@ -153,25 +153,26 @@ public static class UpdateHelper
         var current = CurrentVersion();
         if (latest is null)
         {
-            MessageBox.Show(owner, "Yayinda Setup paketi bulunamadi.", "Guncelle",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await SetupDialog.Show("Guncelle", "Yayinda Setup paketi bulunamadi.").ConfigureAwait(true);
             setStatus?.Invoke("Yayin bulunamadi.");
             return;
         }
 
         if (CompareVersion(latest.Version, current) <= 0)
         {
-            MessageBox.Show(owner,
-                $"Bu kurulum guncel.\nMevcut: {current}\nYayin: {latest.Version}",
-                "Guncelle", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await SetupDialog.Show(
+                    "Guncelle",
+                    $"Bu kurulum guncel.\nMevcut: {current}\nYayin: {latest.Version}")
+                .ConfigureAwait(true);
             setStatus?.Invoke($"Guncel: {current}");
             return;
         }
 
-        var ask = MessageBox.Show(owner,
-            $"Yeni surum var.\nMevcut: {current}\nYeni: {latest.Version}\n\nIndirip kurulumu baslatayim mi?",
-            "Guncelle", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (ask != DialogResult.Yes)
+        var ask = await SetupDialog.Confirm(
+                "Guncelle",
+                $"Yeni surum var.\nMevcut: {current}\nYeni: {latest.Version}\n\nIndirip kurulumu baslatayim mi?")
+            .ConfigureAwait(true);
+        if (!ask)
         {
             setStatus?.Invoke("Guncelleme iptal.");
             return;
@@ -184,12 +185,12 @@ public static class UpdateHelper
             setStatus?.Invoke("Kurulum baslatiliyor: " + latest.Version);
             LaunchInstaller(path);
             setStatus?.Invoke("Kurulum acildi; bu pencere kapanacak.");
-            Application.Exit();
+            SetupDialog.ExitApp?.Invoke();
         }
         catch (Exception ex)
         {
-            MessageBox.Show(owner, "Guncelleme indirilemedi:\n" + ex.Message, "Guncelle",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            await SetupDialog.Show("Guncelle", "Guncelleme indirilemedi:\n" + ex.Message)
+                .ConfigureAwait(true);
             setStatus?.Invoke("Guncelleme basarisiz.");
         }
     }

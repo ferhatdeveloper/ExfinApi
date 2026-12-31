@@ -68,16 +68,17 @@ Function StashLockedFile
   stash_done:
 FunctionEnd
 
-; $R5 = 1 when $INSTDIR\ExfinApi.Setup.exe exists and is at least 5 MiB.
+; $R5 = 1 when WinUI Setup exe and Microsoft.UI.Xaml.dll are present.
 Function VerifyInstSetupExe
   StrCpy $R5 0
   IfFileExists "$INSTDIR\ExfinApi.Setup.exe" 0 verify_setup_done
+  IfFileExists "$INSTDIR\Microsoft.UI.Xaml.dll" 0 verify_setup_done
     ClearErrors
     FileOpen $R7 "$INSTDIR\ExfinApi.Setup.exe" r
     IfErrors verify_setup_done
       FileSeek $R7 0 END $R8
       FileClose $R7
-      IntCmp $R8 5242880 verify_setup_small verify_setup_ok verify_setup_ok
+      IntCmp $R8 102400 verify_setup_small verify_setup_ok verify_setup_ok
     verify_setup_ok:
       StrCpy $R5 1
       Goto verify_setup_done
@@ -172,6 +173,7 @@ Function DirHasPayloadLeftovers
   StrCpy $R5 0
   IfFileExists "$R0\ExfinApi.exe" leftovers_yes
   IfFileExists "$R0\ExfinApi.Setup.exe" leftovers_yes
+  IfFileExists "$R0\Microsoft.UI.Xaml.dll" leftovers_yes
   IfFileExists "$R0\nssm.exe" leftovers_yes
   IfFileExists "$R0\app\clients\logo_object_adapter.py" leftovers_yes
   IfFileExists "$R0\app\clients\mssql.py" leftovers_yes
@@ -199,6 +201,9 @@ Function ClearPayloadKeepSettings
   RMDir /r "$R0\app.old"
   RMDir /r "$R0\config.old"
   Delete "$R0\ExfinApi.Setup.exe"
+  Delete "$R0\*.dll"
+  Delete "$R0\*.pri"
+  Delete "$R0\*.winmd"
   Delete "$R0\ExfinApi.exe"
   Delete "$R0\nssm.exe"
   Delete "$R0\cloudflared.exe"

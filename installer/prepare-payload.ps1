@@ -1,4 +1,4 @@
-# Stage NSIS payload: WinForms Setup + API runtime (ExfinApi.exe) + scripts
+# Stage NSIS payload: WinUI Setup + API runtime (ExfinApi.exe) + scripts
 param(
     [string]$Configuration = "Release",
     [string]$Version = "1.0.0",
@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $InstallerRoot = $PSScriptRoot
 $ApiRoot = Split-Path -Parent $InstallerRoot
 $Stage = Join-Path $InstallerRoot "payload"
-$SetupProj = Join-Path $InstallerRoot "ExfinApi.Setup\ExfinApi.Setup.csproj"
+$SetupProj = Join-Path $InstallerRoot "ExfinApi.Setup.WinUI\ExfinApi.Setup.WinUI.csproj"
 
 Write-Host "API root: $ApiRoot"
 Write-Host "Stage:    $Stage"
@@ -17,21 +17,25 @@ Write-Host "Stage:    $Stage"
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
-# 1) Publish WinForms Setup (single-file, self-contained)
+# 1) Publish WinUI 3 Setup (unpackaged, Windows App SDK self-contained)
 $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
 if (-not $dotnet) { Write-Error "dotnet SDK yok (.NET 8 Windows)" }
 
-Write-Host "Publishing ExfinApi.Setup (win-x64 single-file)..."
+Write-Host "Publishing ExfinApi.Setup WinUI (win-x64)..."
 & dotnet publish $SetupProj -c $Configuration -r win-x64 --self-contained true `
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-  -p:EnableCompressionInSingleFile=true -p:Version=$Version `
+  -p:Platform=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
+  -p:PublishSingleFile=false -p:Version=$Version `
   -o (Join-Path $Stage "_setup_pub")
 if ($LASTEXITCODE -ne 0) { Write-Error "dotnet publish basarisiz" }
 
-Copy-Item (Join-Path $Stage "_setup_pub\ExfinApi.Setup.exe") (Join-Path $Stage "ExfinApi.Setup.exe") -Force
+Copy-Item (Join-Path $Stage "_setup_pub\*") $Stage -Recurse -Force
 Remove-Item -Recurse -Force (Join-Path $Stage "_setup_pub")
 $setupStaged = Get-Item -LiteralPath (Join-Path $Stage "ExfinApi.Setup.exe")
-if ($setupStaged.Length -lt 5MB) {
+$xamlDll = Join-Path $Stage "Microsoft.UI.Xaml.dll"
+if (-not (Test-Path -LiteralPath $xamlDll)) {
+    Write-Error "WinUI runtime missing: Microsoft.UI.Xaml.dll"
+}
+if ($setupStaged.Length -lt 100KB) {
     Write-Error ("ExfinApi.Setup.exe too small: " + $setupStaged.Length)
 }
 

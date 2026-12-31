@@ -19,6 +19,7 @@ from app.clients.logo_license_vision import (
     click_screen,
     find_phrase_point,
     fold_text,
+    looks_like_sys_login,
     phrase_in,
     read_window,
 )
@@ -298,9 +299,20 @@ def _process_name(window) -> str:
 def _is_sys_window(window) -> bool:
     title = _window_title(window)
     proc = _process_name(window).lower()
-    if proc.endswith("sys.exe"):
+    if proc.endswith("sys.exe") or proc.endswith("sys"):
         return True
-    return bool(title and re.search(r"sistem işletmen|sistem isletmen|giriş|giris", title, re.IGNORECASE))
+    if title and re.search(r"sistem işletmen|sistem isletmen|giriş|giris", title, re.IGNORECASE):
+        return True
+    blob = title
+    try:
+        blob = _element_texts(window)
+    except Exception:
+        blob = title
+    if looks_like_sys_login(blob):
+        return True
+    if _edits(window) and phrase_in(blob, ("şifre", "sifre", "giriş yap", "giris yap")):
+        return True
+    return False
 
 
 def _find_sys_window():
@@ -356,9 +368,11 @@ def _dialog_texts() -> list[str]:
 
 
 def _looks_like_sys_text(text: str) -> bool:
+    if looks_like_sys_login(text):
+        return True
     return bool(
         re.search(
-            r"lisans|yenile|sistem işletmen|sistem isletmen|sys",
+            r"lisans|yenile|sistem işletmen|sistem isletmen|sys|giriş yap|giris yap",
             text or "",
             re.IGNORECASE,
         )
@@ -446,42 +460,102 @@ def _type_text(text: str) -> None:
     send_keys(escape_send_keys(text), with_spaces=True, pause=0.02)
 
 
+def _is_password_edit(edit) -> bool:
+    try:
+        return bool(edit.element_info.element.Current.IsPassword)
+    except Exception:
+        pass
+    try:
+        class_name = str(edit.element_info.class_name or "").lower()
+    except Exception:
+        class_name = ""
+    return "password" in class_name
+
+
+def _login_fields(window) -> tuple[Any, Any]:
+    edits = _edits(window)
+    password_edit = next((item for item in edits if _is_password_edit(item)), None)
+    user_edit = None
+    for item in edits:
+        if item is password_edit or _is_password_edit(item):
+            continue
+        user_edit = item
+        break
+    if user_edit is None and edits:
+        user_edit = edits[0]
+    if password_edit is None and len(edits) >= 2:
+        password_edit = edits[1] if edits[1] is not user_edit else (edits[2] if len(edits) >= 3 else None)
+    return user_edit, password_edit
+
+
+def _edit_length(edit) -> int:
+    if edit is None:
+        return 0
+    for getter in ("window_text", "get_value"):
+        try:
+            value = getattr(edit, getter)()
+        except Exception:
+            continue
+        if value:
+            return len(str(value))
+    return 0
+
+
 def _login_if_needed(window, user: str, password: str, screen: Optional[dict[str, Any]] = None) -> bool:
     if _looks_logged_in(window, screen):
         return False
-    edits = _edits(window)
     login_screen = _looks_login_screen(window, screen) or (not _has_menu(window) and not _looks_logged_in(window, screen))
     if not login_screen:
         return False
 
     _focus(window)
-    if len(edits) >= 2:
+    user_edit, password_edit = _login_fields(window)
+    filled = False
+    if user_edit is not None and password_edit is not None:
         try:
-            edits[0].set_edit_text(user)
-            edits[1].set_edit_text(password)
+            user_edit.set_edit_text(user)
+            password_edit.set_edit_text(password)
+            filled = _edit_length(password_edit) > 0
         except Exception:
-            _keyboard_login(user, password)
-    else:
-        _keyboard_login(user, password)
+            filled = False
+    if not filled:
+        _keyboard_login(user, password, screen)
 
-    if not _click_named(window, ("Tamam", "Giriş", "Giris", "OK", "Login")):
+    clicked = _click_named(window, ("Giriş Yap", "Giris Yap", "Giriş", "Giris", "Tamam", "OK", "Login"))
+    if not clicked:
+        current = screen or _read_screen(window)
+        clicked = _click_screen_phrase(current, ("Giriş Yap", "Giris Yap", "Giriş", "Giris"))
+    if not clicked:
         from pywinauto.keyboard import send_keys
 
         send_keys("{ENTER}")
     return True
 
 
-def _keyboard_login(user: str, password: str) -> None:
+def _keyboard_login(user: str, password: str, screen: Optional[dict[str, Any]] = None) -> None:
     from pywinauto.keyboard import send_keys
 
-    send_keys("^a")
+    current = screen or {}
+    if not _click_screen_phrase(current, ("Kullanıcı", "Kullanici")):
+        send_keys("^a")
     time.sleep(0.08)
+    send_keys("^a")
     _type_text(user)
-    send_keys("{TAB}")
+    if not _click_password_field(current):
+        send_keys("{TAB}")
     time.sleep(0.08)
     send_keys("^a")
     _type_text(password)
     time.sleep(0.08)
+
+
+def _click_password_field(screen: dict[str, Any]) -> bool:
+    point = find_phrase_point(list(screen.get("words") or []), ("Şifre", "Sifre"))
+    if point is None:
+        return False
+    x = int(screen.get("left") or 0) + point[0] + 90
+    y = int(screen.get("top") or 0) + point[1]
+    return click_screen(x, y)
 
 
 def _click_named(window, names: tuple[str, ...]) -> bool:

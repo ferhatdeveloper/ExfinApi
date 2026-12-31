@@ -43,6 +43,16 @@ def phrase_in(text: str, phrases: tuple[str, ...]) -> bool:
     return any(fold_text(item) in blob for item in phrases if item)
 
 
+def looks_like_sys_login(text: str) -> bool:
+    blob = fold_text(text)
+    if not blob.strip():
+        return False
+    has_user = "kullanici" in blob
+    has_pass = "sifre" in blob
+    has_login = "giris yap" in blob or "giris" in blob
+    return has_user and has_pass and has_login
+
+
 def classify_screen(text: str) -> str:
     blob = fold_text(text)
     if not blob.strip():
@@ -70,7 +80,7 @@ def classify_screen(text: str) -> str:
         )
     ):
         return "confirm"
-    if any(token in blob for token in ("sifre", "kullanici", "giris", "login")):
+    if looks_like_sys_login(text) or any(token in blob for token in ("sifre", "kullanici", "giris", "login")):
         return "login"
     if any(token in blob for token in ("yonetim", "lisans yenileme", "dosya")):
         return "main"

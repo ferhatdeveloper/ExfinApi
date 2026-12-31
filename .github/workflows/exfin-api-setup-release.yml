@@ -1,6 +1,6 @@
 name: EXFIN API Setup Release
 
-# Veri sunucusu NSIS + WinForms + ExfinApi.exe (self-contained) kurulum paketi
+# Veri sunucusu NSIS + WinUI + ExfinApi.exe (self-contained) kurulum paketi
 #
 # Tetikleme:
 #   git tag api-setup-v1.0.34 && git push origin api-setup-v1.0.34
@@ -147,7 +147,7 @@ jobs:
           echo "CLOUDFLARED_EXE=$dest" >> $env:GITHUB_ENV
           Write-Host "cloudflared.exe: $($item.FullName) ($([math]::Round($item.Length/1MB,2)) MB)"
 
-      - name: Build NSIS + WinForms installer
+      - name: Build NSIS + WinUI installer
         shell: pwsh
         run: |
           Set-Location installer
@@ -160,7 +160,9 @@ jobs:
           $stagedSetup = Join-Path (Get-Location) "payload\ExfinApi.Setup.exe"
           if (-not (Test-Path $stagedSetup)) { throw "payload\ExfinApi.Setup.exe missing after build" }
           $stagedSetupLen = (Get-Item $stagedSetup).Length
-          if ($stagedSetupLen -lt 5MB) { throw "payload\ExfinApi.Setup.exe too small: $stagedSetupLen" }
+          if ($stagedSetupLen -lt 100KB) { throw "payload\ExfinApi.Setup.exe too small: $stagedSetupLen" }
+          $stagedXaml = Join-Path (Get-Location) "payload\Microsoft.UI.Xaml.dll"
+          if (-not (Test-Path $stagedXaml)) { throw "payload\Microsoft.UI.Xaml.dll missing after WinUI publish" }
           $staged = Join-Path (Get-Location) "payload\ExfinApi.exe"
           if (-not (Test-Path $staged)) { throw "payload\ExfinApi.exe missing after build" }
           $stagedNssm = Join-Path (Get-Location) "payload\nssm.exe"

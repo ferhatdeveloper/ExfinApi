@@ -18,7 +18,6 @@ public static class DataRefreshHelper
     }
 
     public static async Task RunInteractiveAsync(
-        IWin32Window owner,
         Action<string>? setStatus,
         int? port = null)
     {
@@ -30,15 +29,13 @@ public static class DataRefreshHelper
         }
         catch (Exception ex)
         {
-            MessageBox.Show(owner, "Veri guncelleme basarisiz:\n" + ex.Message, "Veri guncelle",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            await SetupDialog.Show("Veri guncelle", "Veri guncelleme basarisiz:\n" + ex.Message)
+                .ConfigureAwait(true);
             setStatus?.Invoke("Veri guncelleme basarisiz.");
             return;
         }
 
-        MessageBox.Show(owner, result.Summary, "Veri guncelle",
-            MessageBoxButtons.OK,
-            result.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        await SetupDialog.Show("Veri guncelle", result.Summary).ConfigureAwait(true);
         setStatus?.Invoke(result.Ok ? "Veri guncellendi." : "Veri guncelleme uyarisi.");
     }
 

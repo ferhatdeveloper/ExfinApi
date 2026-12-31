@@ -141,7 +141,7 @@ public sealed class LoginForm : Form
             try
             {
                 if (!int.TryParse(_apiPort.Text.Trim(), out var port)) port = 8000;
-                await DataRefreshHelper.RunInteractiveAsync(this, s => _status.Text = s, port);
+                await DataRefreshHelper.RunInteractiveAsync(s => _status.Text = s, port);
             }
             finally
             {
@@ -156,7 +156,7 @@ public sealed class LoginForm : Form
             btnUpdate.Enabled = false;
             try
             {
-                await UpdateHelper.RunInteractiveAsync(this, s => _status.Text = s);
+                await UpdateHelper.RunInteractiveAsync(s => _status.Text = s);
             }
             finally
             {

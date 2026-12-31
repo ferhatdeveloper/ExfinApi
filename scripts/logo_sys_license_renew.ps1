@@ -43,7 +43,9 @@ function Find-AnySysWindow {
             $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
             if ($null -eq $proc) { continue }
             if ($proc.ProcessName -match '(?i)sys$') { return $win }
-            if ($name -match '(?i)sistem|işletmen|isletmen|tiger|wings|logo') { return $win }
+            if ($name -match '(?i)sistem|işletmen|isletmen') { return $win }
+            $blob = Window-Text $win
+            if ($blob -match '(?i)kullan' -and $blob -match '(?i)şifre|sifre' -and $blob -match '(?i)giriş yap|giris yap') { return $win }
         } catch { }
     }
     return $null
@@ -363,7 +365,8 @@ while ((Get-Date) -lt $deadline) {
             $messages.Add("giris_gerekmedi")
             continue
         }
-        if (-not (Invoke-Named $win @("Tamam", "Giriş", "Giris", "OK", "Login"))) {
+        if (-not (Invoke-Named $win @("Giriş Yap", "Giris Yap", "Giriş", "Giris", "Tamam", "OK", "Login"))) {
+            $null = Click-OcrPhrase $win @("Giriş Yap", "Giris Yap")
             try {
                 $win.SetFocus()
                 [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")

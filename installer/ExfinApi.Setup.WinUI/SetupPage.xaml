@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="ExfinApi.Setup.SetupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Padding="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel Spacing="4" Margin="0,0,0,12">
+            <TextBlock Text="API kurulum" Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock Text="Firma, MSSQL, Object ve servis aynı pencereden kaydedilir." Opacity="0.75" />
+        </StackPanel>
+        <Pivot Grid.Row="1">
+            <PivotItem Header="Firma">
+                <ScrollViewer>
+                    <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
+                        <TextBox x:Name="FirmNameBox" Header="Firma adı" />
+                        <TextBox x:Name="FirmCodeBox" Header="Firma kodu" />
+                        <TextBox x:Name="LogoUserBox" Header="ERP kullanıcı" />
+                        <PasswordBox x:Name="LogoPassBox" Header="ERP şifre" />
+                        <TextBox x:Name="SysUserBox" Header="SYS yönetici" />
+                        <PasswordBox x:Name="SysPassBox" Header="SYS şifre" />
+                        <TextBox x:Name="FirmNoBox" Header="Firma no" Text="001" />
+                        <TextBox x:Name="PeriodBox" Header="Dönem" Text="01" />
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+            <PivotItem Header="MSSQL">
+                <Grid Margin="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ListView x:Name="ConnectionList" SelectionChanged="ConnectionList_SelectionChanged" />
+                    <StackPanel Grid.Row="1" Spacing="8" Margin="0,12,0,0">
+                        <TextBox x:Name="ConnNameBox" Header="Dataset adı" />
+                        <TextBox x:Name="ConnCodeBox" Header="Dataset kodu" />
+                        <TextBox x:Name="MssqlHostBox" Header="MSSQL host" />
+                        <TextBox x:Name="MssqlPortBox" Header="Port" Text="1433" />
+                        <TextBox x:Name="MssqlDbBox" Header="Database" />
+                        <TextBox x:Name="MssqlUserBox" Header="Kullanıcı" Text="sa" />
+                        <PasswordBox x:Name="MssqlPassBox" Header="Şifre" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Ekle" Click="AddConnection_Click" />
+                            <Button Content="Güncelle" Click="UpdateConnection_Click" />
+                            <Button Content="Sil" Click="RemoveConnection_Click" />
+                            <Button Content="MSSQL test" Click="TestConnection_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </PivotItem>
+            <PivotItem Header="Object">
+                <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
+                    <ToggleSwitch x:Name="ObjectSwitch" Header="Object etkin" />
+                    <ToggleSwitch x:Name="ObjectWriteSwitch" Header="Object yazma" />
+                    <TextBox x:Name="DllBox" Header="DLL yolu" />
+                    <TextBox x:Name="ExeBox" Header="EXE yolu" />
+                    <TextBox x:Name="ProgIdBox" Header="ProgID" Text="UnityObjects.UnityApplication" />
+                    <Button Content="DLL kaydet" Click="RegisterDll_Click" />
+                </StackPanel>
+            </PivotItem>
+            <PivotItem Header="API">
+                <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
+                    <TextBox x:Name="ApiPortBox" Header="API port" Text="8000" />
+                    <TextBox x:Name="ApiKeyBox" Header="API anahtarı" />
+                    <TextBox x:Name="PublicUrlBox" Header="Yayın adresi" IsReadOnly="True" />
+                    <ToggleSwitch x:Name="ServiceSwitch" Header="Windows servisi kur" IsOn="True" />
+                    <ToggleSwitch x:Name="AuthSwitch" Header="Kimlik doğrulama" IsOn="True" />
+                    <ToggleSwitch x:Name="FirewallSwitch" Header="Firewall aç" IsOn="True" />
+                    <ToggleSwitch x:Name="TunnelSwitch" Header="lanly.app tüneli" IsOn="True" />
+                    <ToggleSwitch x:Name="RedisSwitch" Header="Redis" />
+                    <TextBox x:Name="RedisBox" Header="Redis URL" />
+                    <ToggleSwitch x:Name="RabbitSwitch" Header="RabbitMQ" />
+                    <TextBox x:Name="RabbitBox" Header="RabbitMQ URL" />
+                </StackPanel>
+            </PivotItem>
+        </Pivot>
+        <StackPanel Grid.Row="2" Spacing="8" Margin="0,12,0,0">
+            <TextBlock x:Name="StatusText" TextWrapping="Wrap" Opacity="0.75" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Kaydet ve kur" Style="{StaticResource AccentButtonStyle}" Click="Save_Click" />
+                <Button Content="Veri güncelle" Click="Refresh_Click" />
+                <Button Content="Sürüm" Click="Update_Click" />
+                <Button Content="Giriş" Click="Login_Click" />
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</Page>
