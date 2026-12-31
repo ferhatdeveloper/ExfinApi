@@ -17,6 +17,7 @@ import shutil
 import smtplib
 import ssl
 import threading
+import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -534,24 +535,28 @@ def _prune(destination: Path, keep: int) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def run_backup(*, manual: bool = False) -> dict[str, Any]:
+def run_backup(*, manual: bool = False, keep_local: bool = False, sql_only: bool = False) -> dict[str, Any]:
     global _RUNNING
     plan = load_plan()
+    include_sql = True if sql_only else plan.get("include_sql")
+    include_desktop = False if sql_only else plan.get("include_desktop")
+    work: Optional[Path] = None
+    kept_local = False
     try:
-        if not plan.get("include_sql") and not plan.get("include_desktop"):
+        if not include_sql and not include_desktop:
             raise HostAdminError("SQL veya masaüstü yedeğinden en az biri seçilmeli.", status_code=400)
         destinations = [d for d in plan.get("destinations") or [] if d.get("enabled")]
         from app.clients.google_drive import account_connected, list_google_accounts
 
         connected_accounts = list_google_accounts()
-        if plan.get("include_sql") and not destinations:
+        if include_sql and not destinations and not keep_local:
             raise HostAdminError("SQL yedeği için en az bir hedef gerekli: Google Drive veya klasör.", status_code=400)
-        if plan.get("include_desktop") and not destinations and not connected_accounts:
+        if include_desktop and not destinations and not connected_accounts:
             raise HostAdminError(
                 "Masaüstü yedeği için klasör hedefi veya her kullanıcının kendi Google Drive girişi gerekli.",
                 status_code=400,
             )
-        if not plan.get("include_sql") and not destinations and not connected_accounts:
+        if not include_sql and not destinations and not connected_accounts:
             raise HostAdminError("En az bir yedek hedefi gerekli: Google Drive veya klasör.", status_code=400)
         for dest in destinations:
             if dest.get("kind") == "gdrive" and dest.get("folder_id"):
@@ -597,7 +602,7 @@ def run_backup(*, manual: bool = False) -> dict[str, Any]:
     files: list[str] = []
     try:
         work.mkdir(parents=True, exist_ok=True)
-        if plan.get("include_sql"):
+        if include_sql:
             sql_dir = work / "sql"
             sql_dir.mkdir(parents=True, exist_ok=True)
             selected = list(plan.get("databases") or [])
@@ -617,7 +622,7 @@ def run_backup(*, manual: bool = False) -> dict[str, Any]:
                     files.append(str(zipped))
             finally:
                 conn.close()
-        if plan.get("include_desktop"):
+        if include_desktop:
             desk_dir = work / "desktop"
             desk_dir.mkdir(parents=True, exist_ok=True)
             desks = _desktop_dirs()
@@ -655,7 +660,11 @@ def run_backup(*, manual: bool = False) -> dict[str, Any]:
             _prune(root, keep)
             copied.append(str(target))
 
-        if plan.get("include_desktop"):
+        if keep_local:
+            copied.append(str(work))
+            kept_local = True
+
+        if include_desktop:
             from app.clients.google_drive import account_connected, upload_user_desktop
 
             desk_dir = work / "desktop"
@@ -675,6 +684,7 @@ def run_backup(*, manual: bool = False) -> dict[str, Any]:
                 "last_error": "",
                 "last_finished_at": _iso(finished),
                 "last_files": copied,
+                "last_stamp": f"EXFIN-{stamp}",
                 "next_run_at": next_run_at(plan, {"last_finished_at": _iso(finished)}),
             }
         )
@@ -708,7 +718,10 @@ def run_backup(*, manual: bool = False) -> dict[str, Any]:
     finally:
         with _LOCK:
             _RUNNING = False
-        shutil.rmtree(work, ignore_errors=True)
+        if kept_local:
+            _prune(staging_dir(), int(plan.get("keep_count") or 14))
+        elif work is not None:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _rabbit_backup_status() -> dict[str, Any]:
@@ -737,7 +750,12 @@ def _rabbit_backup_status() -> dict[str, Any]:
         }
 
 
-def start_backup_async(*, manual: bool = False) -> dict[str, Any]:
+def start_backup_async(
+    *,
+    manual: bool = False,
+    keep_local: bool = False,
+    sql_only: bool = False,
+) -> dict[str, Any]:
     with _LOCK:
         if _RUNNING or load_state().get("running"):
             raise HostAdminError("Yedekleme zaten çalışıyor.", status_code=409)
@@ -747,7 +765,11 @@ def start_backup_async(*, manual: bool = False) -> dict[str, Any]:
     try:
         from app.rabbitmq import get_rabbitmq_client
 
-        queue_info = get_rabbitmq_client().enqueue_host_backup(manual=manual)
+        queue_info = get_rabbitmq_client().enqueue_host_backup(
+            manual=manual,
+            keep_local=keep_local,
+            sql_only=sql_only,
+        )
         queued = bool(queue_info.get("queued"))
     except Exception as exc:
         logger.warning("backup rabbit enqueue failed: %s", str(exc)[:160])
@@ -781,7 +803,7 @@ def start_backup_async(*, manual: bool = False) -> dict[str, Any]:
 
     def _worker() -> None:
         try:
-            run_backup(manual=manual)
+            run_backup(manual=manual, keep_local=keep_local, sql_only=sql_only)
         except Exception:
             pass
 
@@ -1064,6 +1086,8 @@ def _append_local_backup_files(
             for path in folder.rglob("*"):
                 if not path.is_file():
                     continue
+                if path.suffix.lower() == ".bak":
+                    continue
                 key = str(path.resolve())
                 if key in seen:
                     continue
@@ -1229,11 +1253,23 @@ def gofile_link_status(file_id: str) -> dict[str, Any]:
     return {"ok": True, "running": False, "file_id": file_id, "url": ""}
 
 
+def ensure_zip_for_gofile(path: Path, name: str = "") -> tuple[Path, str]:
+    """GoFile'a ham .bak veya ziplenmemiş dosya gitmesin. Gerekirse mevcut zip_sql_backup kullanılır."""
+    target = Path(path)
+    label = str(name or target.name)
+    if target.suffix.lower() == ".zip" and label.lower().endswith(".zip"):
+        return target, target.name if not label.lower().endswith(".zip") else label
+    if target.suffix.lower() == ".bak" or label.lower().endswith(".bak"):
+        zipped = zip_sql_backup(target)
+        return zipped, zipped.name
+    raise HostAdminError("GoFile'a yalnızca zip dosyası yüklenir.", status_code=400)
+
+
 def run_gofile_link(file_id: str) -> dict[str, Any]:
     from app.clients.gofile import create_share_link, save_cached_link, save_job
 
     info = resolve_backup_download(file_id)
-    path = Path(str(info["path"]))
+    path, upload_name = ensure_zip_for_gofile(Path(str(info["path"])), str(info.get("name") or ""))
     listed = None
     try:
         for row in list_host_backup_files().get("files") or []:
@@ -1249,7 +1285,7 @@ def run_gofile_link(file_id: str) -> dict[str, Any]:
     try:
         share = create_share_link(
             path,
-            name=str(info.get("name") or path.name),
+            name=upload_name,
             stamp=stamp,
             expire_days=int(load_plan().get("gofile_expire_days") or 7),
         )
@@ -1358,4 +1394,402 @@ def start_gofile_link_async(file_id: str) -> dict[str, Any]:
         "queued": False,
         "file_id": file_id,
         "message": "GoFile yüklemesi başladı",
+    }
+
+
+_NOW_LINK_LOCK = threading.Lock()
+_NOW_LINK_RUNNING = False
+
+
+def now_link_state_path() -> Path:
+    return resolve_base_dir() / "data" / "backup_now_link.json"
+
+
+def _save_now_link(row: dict[str, Any]) -> None:
+    _write_json(now_link_state_path(), row)
+
+
+def backup_now_link_status() -> dict[str, Any]:
+    row = _read_json(now_link_state_path())
+    if not row:
+        return {
+            "ok": True,
+            "running": False,
+            "phase": "",
+            "url": "",
+            "message": "Anlık yedek işi yok",
+        }
+    payload = {
+        "ok": True,
+        "running": bool(row.get("running")),
+        "phase": str(row.get("phase") or ""),
+        "message": str(row.get("message") or ""),
+        "file_id": str(row.get("file_id") or ""),
+        "name": str(row.get("name") or ""),
+        "stamp": str(row.get("stamp") or ""),
+        "url": str(row.get("url") or ""),
+        "password": str(row.get("password") or ""),
+        "expires_at": str(row.get("expires_at") or ""),
+        "error": str(row.get("error") or ""),
+    }
+    if not payload["running"] and payload["error"] and not payload["url"]:
+        raise HostAdminError(payload["error"], status_code=int(row.get("status_code") or 502))
+    return payload
+
+
+def newest_sql_backup_file(*, stamp: str = "") -> dict[str, Any]:
+    files = list_host_backup_files().get("files") or []
+    sql_rows = [
+        row
+        for row in files
+        if str(row.get("name") or "").lower().endswith(".bak.zip")
+    ]
+    stamp = (stamp or "").strip()
+    if stamp:
+        matched = [row for row in sql_rows if stamp in str(row.get("stamp") or "")]
+        if matched:
+            sql_rows = matched
+    sql_rows.sort(
+        key=lambda row: (str(row.get("stamp") or ""), str(row.get("modified_at") or "")),
+        reverse=True,
+    )
+    if not sql_rows:
+        raise HostAdminError("Yedek SQL zip dosyası bulunamadı.", status_code=404)
+    return dict(sql_rows[0])
+
+
+def _wait_until(predicate, *, timeout_sec: int, timeout_message: str) -> None:
+    deadline = time.time() + max(5, int(timeout_sec))
+    while time.time() < deadline:
+        if predicate():
+            return
+        time.sleep(2)
+    raise HostAdminError(timeout_message, status_code=504)
+
+
+def run_backup_now_link() -> dict[str, Any]:
+    global _NOW_LINK_RUNNING
+    _save_now_link(
+        {
+            "running": True,
+            "phase": "backup",
+            "message": "SQL yedeği alınıyor",
+            "error": "",
+            "url": "",
+        }
+    )
+    try:
+        start_backup_async(manual=True, keep_local=True, sql_only=True)
+        time.sleep(0.4)
+        _wait_until(
+            lambda: not load_state().get("running"),
+            timeout_sec=1800,
+            timeout_message="Yedekleme zaman aşımına uğradı.",
+        )
+        state = load_state()
+        if state.get("last_ok") is False:
+            raise HostAdminError(str(state.get("last_error") or "Yedekleme başarısız."), status_code=500)
+        stamp = str(state.get("last_stamp") or "")
+        picked = newest_sql_backup_file(stamp=stamp)
+        file_id = str(picked.get("id") or "")
+        _save_now_link(
+            {
+                "running": True,
+                "phase": "gofile",
+                "message": "GoFile yüklemesi sürüyor",
+                "file_id": file_id,
+                "name": str(picked.get("name") or ""),
+                "stamp": str(picked.get("stamp") or stamp),
+                "error": "",
+                "url": "",
+            }
+        )
+        started = start_gofile_link_async(file_id)
+        if not started.get("running") and started.get("url"):
+            link = started
+        else:
+            _wait_until(
+                lambda: not gofile_link_status(file_id).get("running"),
+                timeout_sec=1800,
+                timeout_message="GoFile yüklemesi zaman aşımına uğradı.",
+            )
+            link = gofile_link_status(file_id)
+        url = str(link.get("url") or "").strip()
+        if not url:
+            raise HostAdminError("GoFile linki alınamadı.", status_code=502)
+        zip_name = str(link.get("name") or picked.get("name") or "")
+        if not zip_name.lower().endswith(".zip"):
+            raise HostAdminError("GoFile'a yalnızca zip dosyası yüklenir.", status_code=500)
+        row = {
+            "running": False,
+            "phase": "done",
+            "message": "Zip dosyası GoFile'a yüklendi",
+            "file_id": file_id,
+            "name": zip_name,
+            "stamp": str(picked.get("stamp") or stamp),
+            "url": url,
+            "password": str(link.get("password") or ""),
+            "expires_at": str(link.get("expires_at") or ""),
+            "error": "",
+        }
+        _save_now_link(row)
+        logger.info("backup now-link ready name=%s", row["name"])
+        return {"ok": True, **row}
+    except Exception as exc:
+        status = exc.status_code if isinstance(exc, HostAdminError) else 502
+        message = str(exc)[:400]
+        _save_now_link(
+            {
+                "running": False,
+                "phase": "error",
+                "message": message,
+                "error": message,
+                "status_code": status,
+                "url": "",
+            }
+        )
+        if isinstance(exc, HostAdminError):
+            raise
+        raise HostAdminError(f"Anlık yedek linki oluşturulamadı: {exc}", status_code=502) from exc
+    finally:
+        with _NOW_LINK_LOCK:
+            _NOW_LINK_RUNNING = False
+
+
+def start_backup_now_link_async() -> dict[str, Any]:
+    global _NOW_LINK_RUNNING
+    current = _read_json(now_link_state_path())
+    with _NOW_LINK_LOCK:
+        if _NOW_LINK_RUNNING or current.get("running"):
+            return {
+                "ok": True,
+                "running": True,
+                "phase": str(current.get("phase") or "backup"),
+                "message": str(current.get("message") or "Anlık yedek ve GoFile linki zaten sürüyor"),
+            }
+        _NOW_LINK_RUNNING = True
+    _save_now_link(
+        {
+            "running": True,
+            "phase": "backup",
+            "message": "SQL yedeği alınıyor",
+            "error": "",
+            "url": "",
+        }
+    )
+
+    def _worker() -> None:
+        try:
+            run_backup_now_link()
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_worker, name="exfin-backup-now-link", daemon=True)
+    thread.start()
+    return {
+        "ok": True,
+        "running": True,
+        "phase": "backup",
+        "message": "SQL yedeği ve GoFile linki başladı",
+    }
+
+
+_LOGO_DIR_LOCK = threading.Lock()
+_LOGO_DIR_RUNNING = False
+
+
+def logo_dir_link_state_path() -> Path:
+    return resolve_base_dir() / "data" / "logo_dir_link.json"
+
+
+def _save_logo_dir_link(row: dict[str, Any]) -> None:
+    _write_json(logo_dir_link_state_path(), row)
+
+
+def zip_logo_install_dir() -> dict[str, Any]:
+    """Bilinen Logo kurulum dizinini zipler. Dosya içeriği loglanmaz."""
+    from app.clients.logo_license import logo_install_dir
+
+    root = logo_install_dir()
+    if root is None or not root.is_dir():
+        raise HostAdminError(
+            "Logo dizin kanıtlanamadı. Object DLL/EXE yolunu kontrol edin.",
+            status_code=400,
+        )
+    root = root.resolve()
+    stamp = _utc_now().strftime("%Y%m%d-%H%M%S")
+    work = staging_dir() / f"EXFIN-{stamp}"
+    work.mkdir(parents=True, exist_ok=True)
+    zip_path = work / "logo-dir.zip"
+    written = 0
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in root.rglob("*"):
+                if not path.is_file():
+                    continue
+                try:
+                    resolved = path.resolve()
+                    resolved.relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                zf.write(path, arcname=str(path.relative_to(root)))
+                written += 1
+    except OSError as exc:
+        shutil.rmtree(work, ignore_errors=True)
+        raise HostAdminError(f"Logo dizini ziplenemedi: {exc}", status_code=500) from exc
+    if written <= 0 or not zip_path.is_file() or zip_path.stat().st_size <= 0:
+        shutil.rmtree(work, ignore_errors=True)
+        raise HostAdminError("Logo dizin zip dosyası oluşmadı.", status_code=500)
+    _prune(staging_dir(), int(load_plan().get("keep_count") or 14))
+    logger.info("logo dir zipped files=%s", written)
+    return {
+        "path": zip_path,
+        "name": zip_path.name,
+        "stamp": work.name,
+        "file_id": encode_backup_id({"k": "local", "p": str(zip_path.resolve())}),
+        "size": int(zip_path.stat().st_size),
+    }
+
+
+def logo_dir_link_status() -> dict[str, Any]:
+    row = _read_json(logo_dir_link_state_path())
+    if not row:
+        return {
+            "ok": True,
+            "running": False,
+            "phase": "",
+            "url": "",
+            "message": "Logo dizin zip işi yok",
+        }
+    payload = {
+        "ok": True,
+        "running": bool(row.get("running")),
+        "phase": str(row.get("phase") or ""),
+        "message": str(row.get("message") or ""),
+        "file_id": str(row.get("file_id") or ""),
+        "name": str(row.get("name") or ""),
+        "stamp": str(row.get("stamp") or ""),
+        "url": str(row.get("url") or ""),
+        "password": str(row.get("password") or ""),
+        "expires_at": str(row.get("expires_at") or ""),
+        "error": str(row.get("error") or ""),
+    }
+    if not payload["running"] and payload["error"] and not payload["url"]:
+        raise HostAdminError(payload["error"], status_code=int(row.get("status_code") or 502))
+    return payload
+
+
+def run_logo_dir_link() -> dict[str, Any]:
+    global _LOGO_DIR_RUNNING
+    _save_logo_dir_link(
+        {
+            "running": True,
+            "phase": "zip",
+            "message": "Logo dizini zipleniyor",
+            "error": "",
+            "url": "",
+        }
+    )
+    try:
+        zipped = zip_logo_install_dir()
+        file_id = str(zipped["file_id"])
+        _save_logo_dir_link(
+            {
+                "running": True,
+                "phase": "gofile",
+                "message": "Zip dosyası GoFile'a yükleniyor",
+                "file_id": file_id,
+                "name": str(zipped.get("name") or ""),
+                "stamp": str(zipped.get("stamp") or ""),
+                "error": "",
+                "url": "",
+            }
+        )
+        started = start_gofile_link_async(file_id)
+        if not started.get("running") and started.get("url"):
+            link = started
+        else:
+            _wait_until(
+                lambda: not gofile_link_status(file_id).get("running"),
+                timeout_sec=1800,
+                timeout_message="GoFile yüklemesi zaman aşımına uğradı.",
+            )
+            link = gofile_link_status(file_id)
+        url = str(link.get("url") or "").strip()
+        zip_name = str(link.get("name") or zipped.get("name") or "")
+        if not url:
+            raise HostAdminError("GoFile linki alınamadı.", status_code=502)
+        if not zip_name.lower().endswith(".zip"):
+            raise HostAdminError("GoFile'a yalnızca zip dosyası yüklenir.", status_code=500)
+        row = {
+            "running": False,
+            "phase": "done",
+            "message": "Zip dosyası GoFile'a yüklendi",
+            "file_id": file_id,
+            "name": zip_name,
+            "stamp": str(zipped.get("stamp") or ""),
+            "url": url,
+            "password": str(link.get("password") or ""),
+            "expires_at": str(link.get("expires_at") or ""),
+            "error": "",
+        }
+        _save_logo_dir_link(row)
+        logger.info("logo dir now-link ready name=%s", row["name"])
+        return {"ok": True, **row}
+    except Exception as exc:
+        status = exc.status_code if isinstance(exc, HostAdminError) else 502
+        message = str(exc)[:400]
+        _save_logo_dir_link(
+            {
+                "running": False,
+                "phase": "error",
+                "message": message,
+                "error": message,
+                "status_code": status,
+                "url": "",
+            }
+        )
+        if isinstance(exc, HostAdminError):
+            raise
+        raise HostAdminError(f"Logo dizin zip linki oluşturulamadı: {exc}", status_code=502) from exc
+    finally:
+        with _LOGO_DIR_LOCK:
+            _LOGO_DIR_RUNNING = False
+
+
+def start_logo_dir_link_async() -> dict[str, Any]:
+    global _LOGO_DIR_RUNNING
+    current = _read_json(logo_dir_link_state_path())
+    with _LOGO_DIR_LOCK:
+        if _LOGO_DIR_RUNNING or current.get("running"):
+            return {
+                "ok": True,
+                "running": True,
+                "phase": str(current.get("phase") or "zip"),
+                "message": str(current.get("message") or "Logo dizin zip işi zaten sürüyor"),
+            }
+        _LOGO_DIR_RUNNING = True
+    _save_logo_dir_link(
+        {
+            "running": True,
+            "phase": "zip",
+            "message": "Logo dizini zipleniyor",
+            "error": "",
+            "url": "",
+        }
+    )
+
+    def _worker() -> None:
+        try:
+            run_logo_dir_link()
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_worker, name="exfin-logo-dir-link", daemon=True)
+    thread.start()
+    return {
+        "ok": True,
+        "running": True,
+        "phase": "zip",
+        "message": "Logo dizini zipleniyor",
     }

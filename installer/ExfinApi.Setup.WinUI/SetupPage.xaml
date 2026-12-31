@@ -13,23 +13,33 @@
             <TextBlock Text="API kurulum" Style="{StaticResource TitleTextBlockStyle}" />
             <TextBlock Text="Firma, MSSQL dataset, Object ve servis aynı pencereden kaydedilir. Veri kaynağı MSSQL'dir; satırlar yerelde kopyalanmaz." Opacity="0.75" TextWrapping="Wrap" />
         </StackPanel>
-        <Pivot Grid.Row="1">
-            <PivotItem Header="Firma">
-                <ScrollViewer>
-                    <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
-                        <TextBox x:Name="FirmNameBox" Header="Firma adı" />
-                        <TextBox x:Name="FirmCodeBox" Header="Firma kodu" />
-                        <TextBox x:Name="LogoUserBox" Header="ERP kullanıcı" />
-                        <PasswordBox x:Name="LogoPassBox" Header="ERP şifre" />
-                        <TextBox x:Name="SysUserBox" Header="SYS yönetici" />
-                        <PasswordBox x:Name="SysPassBox" Header="SYS şifre" />
-                        <TextBox x:Name="FirmNoBox" Header="Firma no" Text="001" />
-                        <TextBox x:Name="PeriodBox" Header="Dönem" Text="01" />
-                    </StackPanel>
+        <Pivot Grid.Row="1" HorizontalAlignment="Stretch">
+            <PivotItem Header="Firma" HorizontalContentAlignment="Stretch">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <Grid Margin="0,12,0,0" ColumnSpacing="16" RowSpacing="12" HorizontalAlignment="Stretch">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBox x:Name="FirmNameBox" Grid.Row="0" Grid.Column="0" Header="Firma adı" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="FirmCodeBox" Grid.Row="0" Grid.Column="1" Header="Firma kodu" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="LogoUserBox" Grid.Row="1" Grid.Column="0" Header="ERP kullanıcı" HorizontalAlignment="Stretch" />
+                        <PasswordBox x:Name="LogoPassBox" Grid.Row="1" Grid.Column="1" Header="ERP şifre" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="SysUserBox" Grid.Row="2" Grid.Column="0" Header="SYS yönetici" HorizontalAlignment="Stretch" />
+                        <PasswordBox x:Name="SysPassBox" Grid.Row="2" Grid.Column="1" Header="SYS şifre" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="FirmNoBox" Grid.Row="3" Grid.Column="0" Header="Firma no" Text="001" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="PeriodBox" Grid.Row="3" Grid.Column="1" Header="Dönem" Text="01" HorizontalAlignment="Stretch" />
+                    </Grid>
                 </ScrollViewer>
             </PivotItem>
-            <PivotItem Header="MSSQL">
-                <Grid Margin="0,12,0,0">
+            <PivotItem Header="MSSQL" HorizontalContentAlignment="Stretch">
+                <Grid Margin="0,12,0,0" HorizontalAlignment="Stretch">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" MinHeight="140" />
@@ -37,34 +47,34 @@
                     </Grid.RowDefinitions>
                     <TextBlock TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,8"
                                Text="Birden fazla MSSQL dataset ekleyin. SQL aynı makinedeyse 127.0.0.1, uzaksa DB IP ve 1433 kullanın. Test sonucu listede görünür. Varsayılan satır servis başlangıç bağlantısıdır." />
-                    <ListView x:Name="ConnectionList" Grid.Row="1" SelectionChanged="ConnectionList_SelectionChanged" />
-                    <ScrollViewer Grid.Row="2" Margin="0,12,0,0">
-                        <StackPanel Spacing="8">
-                            <Grid ColumnSpacing="8">
+                    <ListView x:Name="ConnectionList" Grid.Row="1" SelectionChanged="ConnectionList_SelectionChanged" HorizontalAlignment="Stretch" />
+                    <ScrollViewer Grid.Row="2" Margin="0,12,0,0" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Spacing="8" HorizontalAlignment="Stretch">
+                            <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="ConnNameBox" Header="Dataset adı" />
-                                <TextBox x:Name="ConnCodeBox" Grid.Column="1" Header="Dataset kodu" />
+                                <TextBox x:Name="ConnNameBox" Header="Dataset adı" HorizontalAlignment="Stretch" />
+                                <TextBox x:Name="ConnCodeBox" Grid.Column="1" Header="Dataset kodu" HorizontalAlignment="Stretch" />
                             </Grid>
-                            <Grid ColumnSpacing="8">
+                            <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="120" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="MssqlHostBox" Header="MSSQL host" />
-                                <TextBox x:Name="MssqlPortBox" Grid.Column="1" Header="Port" Text="1433" />
-                                <TextBox x:Name="MssqlDbBox" Grid.Column="2" Header="Database" />
+                                <TextBox x:Name="MssqlHostBox" Header="MSSQL host" HorizontalAlignment="Stretch" />
+                                <TextBox x:Name="MssqlPortBox" Grid.Column="1" Header="Port" Text="1433" HorizontalAlignment="Stretch" />
+                                <TextBox x:Name="MssqlDbBox" Grid.Column="2" Header="Database" HorizontalAlignment="Stretch" />
                             </Grid>
-                            <Grid ColumnSpacing="8">
+                            <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="MssqlUserBox" Header="Kullanıcı" Text="sa" />
-                                <PasswordBox x:Name="MssqlPassBox" Grid.Column="1" Header="Şifre" />
+                                <TextBox x:Name="MssqlUserBox" Header="Kullanıcı" Text="sa" HorizontalAlignment="Stretch" />
+                                <PasswordBox x:Name="MssqlPassBox" Grid.Column="1" Header="Şifre" HorizontalAlignment="Stretch" />
                             </Grid>
                             <TextBlock x:Name="MssqlResultText" TextWrapping="Wrap" Opacity="0.85" Text="MSSQL test sonucu burada görünür." />
                             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -79,31 +89,54 @@
                     </ScrollViewer>
                 </Grid>
             </PivotItem>
-            <PivotItem Header="Object">
-                <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
-                    <ToggleSwitch x:Name="ObjectSwitch" Header="Object etkin" />
-                    <ToggleSwitch x:Name="ObjectWriteSwitch" Header="Object yazma" />
-                    <TextBox x:Name="DllBox" Header="DLL yolu" />
-                    <TextBox x:Name="ExeBox" Header="EXE yolu" />
-                    <TextBox x:Name="ProgIdBox" Header="ProgID" Text="UnityObjects.UnityApplication" />
-                    <Button Content="DLL kaydet" Click="RegisterDll_Click" />
-                </StackPanel>
+            <PivotItem Header="Object" HorizontalContentAlignment="Stretch">
+                <Grid Margin="0,12,0,0" ColumnSpacing="16" RowSpacing="12" HorizontalAlignment="Stretch">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ToggleSwitch x:Name="ObjectSwitch" Grid.Row="0" Grid.Column="0" Header="Object etkin" />
+                    <ToggleSwitch x:Name="ObjectWriteSwitch" Grid.Row="0" Grid.Column="1" Header="Object yazma" />
+                    <TextBox x:Name="DllBox" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Header="DLL yolu" HorizontalAlignment="Stretch" />
+                    <TextBox x:Name="ExeBox" Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Header="EXE yolu" HorizontalAlignment="Stretch" />
+                    <TextBox x:Name="ProgIdBox" Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Header="ProgID" Text="UnityObjects.UnityApplication" HorizontalAlignment="Stretch" />
+                    <Button Content="DLL kaydet" Grid.Row="4" Grid.Column="0" HorizontalAlignment="Left" Click="RegisterDll_Click" />
+                </Grid>
             </PivotItem>
-            <PivotItem Header="API">
-                <ScrollViewer>
-                    <StackPanel Spacing="10" MaxWidth="640" Margin="0,12,0,0">
-                        <TextBox x:Name="ApiPortBox" Header="API port" Text="8000" />
-                        <TextBox x:Name="ApiKeyBox" Header="API anahtarı" />
-                        <TextBox x:Name="PublicUrlBox" Header="Yayın adresi" IsReadOnly="True" />
-                        <ToggleSwitch x:Name="ServiceSwitch" Header="Windows servisi kur" IsOn="True" />
-                        <ToggleSwitch x:Name="AuthSwitch" Header="Kimlik doğrulama" IsOn="True" />
-                        <ToggleSwitch x:Name="FirewallSwitch" Header="Firewall aç" IsOn="True" />
-                        <ToggleSwitch x:Name="TunnelSwitch" Header="lanly.app tüneli" IsOn="True" />
-                        <ToggleSwitch x:Name="RedisSwitch" Header="Redis" />
-                        <TextBox x:Name="RedisBox" Header="Redis URL" />
-                        <ToggleSwitch x:Name="RabbitSwitch" Header="RabbitMQ" />
-                        <TextBox x:Name="RabbitBox" Header="RabbitMQ URL" />
-                    </StackPanel>
+            <PivotItem Header="API" HorizontalContentAlignment="Stretch">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <Grid Margin="0,12,0,0" ColumnSpacing="16" RowSpacing="12" HorizontalAlignment="Stretch">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBox x:Name="ApiPortBox" Grid.Row="0" Grid.Column="0" Header="API port" Text="8000" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="ApiKeyBox" Grid.Row="0" Grid.Column="1" Header="API anahtarı" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="PublicUrlBox" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Header="Yayın adresi" IsReadOnly="True" HorizontalAlignment="Stretch" />
+                        <ToggleSwitch x:Name="ServiceSwitch" Grid.Row="2" Grid.Column="0" Header="Windows servisi kur" IsOn="True" />
+                        <ToggleSwitch x:Name="AuthSwitch" Grid.Row="2" Grid.Column="1" Header="Kimlik doğrulama" IsOn="True" />
+                        <ToggleSwitch x:Name="FirewallSwitch" Grid.Row="3" Grid.Column="0" Header="Firewall aç" IsOn="True" />
+                        <ToggleSwitch x:Name="TunnelSwitch" Grid.Row="3" Grid.Column="1" Header="lanly.app tüneli" IsOn="True" />
+                        <ToggleSwitch x:Name="RedisSwitch" Grid.Row="4" Grid.Column="0" Header="Redis" />
+                        <ToggleSwitch x:Name="RabbitSwitch" Grid.Row="4" Grid.Column="1" Header="RabbitMQ" />
+                        <TextBox x:Name="RedisBox" Grid.Row="5" Grid.Column="0" Header="Redis URL" HorizontalAlignment="Stretch" />
+                        <TextBox x:Name="RabbitBox" Grid.Row="5" Grid.Column="1" Header="RabbitMQ URL" HorizontalAlignment="Stretch" />
+                    </Grid>
                 </ScrollViewer>
             </PivotItem>
         </Pivot>

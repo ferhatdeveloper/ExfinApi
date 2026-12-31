@@ -17,12 +17,19 @@ from app.clients.host_backup import (
     is_due,
     list_host_backup_files,
     mail_recipients,
+    ensure_zip_for_gofile,
+    newest_sql_backup_file,
     next_run_at,
     normalize_plan,
     render_backup_mail,
     resolve_backup_download,
+    run_backup,
+    run_backup_now_link,
+    run_gofile_link,
+    zip_logo_install_dir,
     zip_sql_backup,
 )
+from app.clients.gofile import create_share_link
 
 
 class HostBackupPlanTests(unittest.TestCase):
@@ -177,6 +184,151 @@ class HostBackupPlanTests(unittest.TestCase):
             names = [row["name"] for row in listed["files"]]
             self.assertIn("LOGO.bak.zip", names)
             self.assertTrue(any(str(row.get("location") or "").startswith("Sunucu") for row in listed["files"]))
+
+    def test_newest_sql_backup_prefers_stamp_zip(self) -> None:
+        rows = {
+            "files": [
+                {"id": "old", "name": "OLD.bak.zip", "stamp": "EXFIN-1", "modified_at": "2026-12-30T01:00:00+00:00"},
+                {"id": "desk", "name": "Ali-Desktop.zip", "stamp": "EXFIN-2", "modified_at": "2026-12-31T03:00:00+00:00"},
+                {"id": "new", "name": "LOGO.bak.zip", "stamp": "EXFIN-2", "modified_at": "2026-12-31T02:00:00+00:00"},
+            ]
+        }
+        with patch("app.clients.host_backup.list_host_backup_files", return_value=rows):
+            picked = newest_sql_backup_file(stamp="EXFIN-2")
+        self.assertEqual(picked["id"], "new")
+
+    def test_keep_local_sql_backup_does_not_need_drive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "backups"
+            staging.mkdir()
+            plan = normalize_plan({"include_sql": True, "databases": ["EXFIN"], "destinations": [], "keep_count": 2})
+
+            def fake_backup(_conn, _db, dest: Path) -> None:
+                dest.write_bytes(b"bak-bytes")
+
+            with patch("app.clients.host_backup.load_plan", return_value=plan), patch(
+                "app.clients.google_drive.list_google_accounts",
+                return_value=[],
+            ), patch("app.clients.host_backup.staging_dir", return_value=staging), patch(
+                "app.clients.host_backup.list_sql_databases",
+                return_value=["EXFIN"],
+            ), patch("app.clients.host_backup._connect", return_value=type("C", (), {"close": lambda self: None})()), patch(
+                "app.clients.host_backup._backup_database",
+                side_effect=fake_backup,
+            ), patch("app.clients.host_backup.notify_backup_mail"), patch(
+                "app.clients.host_backup.load_state",
+                return_value={},
+            ), patch("app.clients.host_backup.save_state"):
+                result = run_backup(manual=True, keep_local=True, sql_only=True)
+            self.assertTrue(result["ok"])
+            kept = list(staging.glob("EXFIN-*/sql/EXFIN.bak.zip"))
+            self.assertEqual(len(kept), 1)
+            self.assertTrue(kept[0].is_file())
+
+    def test_now_link_reuses_backup_and_gofile(self) -> None:
+        picked = {"id": "file-1", "name": "LOGO.bak.zip", "stamp": "EXFIN-9"}
+        with patch("app.clients.host_backup.start_backup_async", return_value={"ok": True, "running": True}) as start, patch(
+            "app.clients.host_backup.load_state",
+            return_value={"running": False, "last_ok": True, "last_stamp": "EXFIN-9", "last_error": ""},
+        ), patch("app.clients.host_backup.newest_sql_backup_file", return_value=picked), patch(
+            "app.clients.host_backup.start_gofile_link_async",
+            return_value={
+                "ok": True,
+                "running": False,
+                "url": "https://gofile.io/d/testhare",
+                "password": "sharepass",
+                "expires_at": "2027-01-07T00:00:00+00:00",
+                "name": "LOGO.bak.zip",
+            },
+        ) as link, patch("app.clients.host_backup._save_now_link"), patch(
+            "app.clients.host_backup.time.sleep"
+        ):
+            result = run_backup_now_link()
+        start.assert_called_once_with(manual=True, keep_local=True, sql_only=True)
+        link.assert_called_once_with("file-1")
+        self.assertEqual(result["url"], "https://gofile.io/d/testhare")
+        self.assertTrue(str(result["name"]).endswith(".zip"))
+        self.assertFalse(result["running"])
+
+    def test_list_skips_raw_bak_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stamp = Path(tmp) / "EXFIN-20261230-040000"
+            stamp.mkdir()
+            (stamp / "LOGO.bak").write_bytes(b"raw-bak")
+            (stamp / "LOGO.bak.zip").write_bytes(b"zip-bytes")
+            with patch("app.clients.host_backup.load_plan", return_value={"destinations": []}), patch(
+                "app.clients.google_drive.list_google_accounts",
+                return_value=[],
+            ), patch("app.clients.host_backup.staging_dir", return_value=Path(tmp)):
+                listed = list_host_backup_files()
+            names = [row["name"] for row in listed["files"]]
+            self.assertIn("LOGO.bak.zip", names)
+            self.assertNotIn("LOGO.bak", names)
+
+    def test_gofile_rejects_unzipped_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "LOGO.bak"
+            raw.write_bytes(b"raw-bak")
+            with self.assertRaises(Exception):
+                create_share_link(raw, name="LOGO.bak")
+
+    def test_ensure_zip_converts_bak_before_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bak = Path(tmp) / "LOGO.bak"
+            bak.write_bytes(b"sql-backup-bytes")
+            path, name = ensure_zip_for_gofile(bak, "LOGO.bak")
+            self.assertEqual(name, "LOGO.bak.zip")
+            self.assertTrue(path.name.endswith(".zip"))
+            self.assertTrue(path.is_file())
+            self.assertFalse(bak.exists())
+
+    def test_gofile_link_uploads_zip_name(self) -> None:
+        captured: dict[str, str] = {}
+
+        def fake_share(path: Path, *, name: str, stamp: str = "", expire_days: int = 7) -> dict:
+            captured["name"] = name
+            captured["path"] = path.name
+            return {
+                "url": "https://gofile.io/d/ziponly",
+                "password": "x",
+                "expires_at": "2027-01-07T00:00:00+00:00",
+                "name": name,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bak = Path(tmp) / "LOGO.bak"
+            bak.write_bytes(b"sql-backup-bytes")
+            with patch(
+                "app.clients.host_backup.resolve_backup_download",
+                return_value={"path": str(bak), "name": "LOGO.bak"},
+            ), patch("app.clients.host_backup.list_host_backup_files", return_value={"files": []}), patch(
+                "app.clients.gofile.create_share_link",
+                side_effect=fake_share,
+            ), patch("app.clients.gofile.save_cached_link"), patch(
+                "app.clients.gofile.save_job"
+            ), patch("app.clients.host_backup.load_plan", return_value={"gofile_expire_days": 7}):
+                result = run_gofile_link("file-bak")
+        self.assertTrue(captured["name"].endswith(".zip"))
+        self.assertTrue(captured["path"].endswith(".zip"))
+        self.assertTrue(str(result["name"]).endswith(".zip"))
+
+    def test_logo_dir_zip_uses_known_install_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "install"
+            root.mkdir()
+            (root / "readme.txt").write_text("not-a-secret", encoding="utf-8")
+            staging = Path(tmp) / "backups"
+            staging.mkdir()
+            with patch("app.clients.logo_license.logo_install_dir", return_value=root), patch(
+                "app.clients.host_backup.staging_dir",
+                return_value=staging,
+            ), patch("app.clients.host_backup.load_plan", return_value={"keep_count": 2}):
+                zipped = zip_logo_install_dir()
+            self.assertEqual(zipped["name"], "logo-dir.zip")
+            self.assertTrue(str(zipped["name"]).endswith(".zip"))
+            self.assertTrue(Path(zipped["path"]).is_file())
+            with zipfile.ZipFile(zipped["path"]) as zf:
+                self.assertIn("readme.txt", zf.namelist())
 
 
 if __name__ == "__main__":

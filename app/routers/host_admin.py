@@ -83,6 +83,10 @@ from app.clients.host_backup import (
     start_backup_async,
     start_gofile_link_async,
     gofile_link_status,
+    start_backup_now_link_async,
+    backup_now_link_status,
+    start_logo_dir_link_async,
+    logo_dir_link_status,
 )
 from app.clients.gofile import gofile_status, save_token
 from app.clients.logo_license import (
@@ -788,6 +792,58 @@ async def post_backup_run(
         result = start_backup_async(manual=True)
         logger.warning("host_admin backup run actor=%s", identity.get("sub"))
         return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/now-link")
+async def post_backup_now_link(
+    body: ConfirmBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Anlık yedek ve GoFile linki")
+    try:
+        result = start_backup_now_link_async()
+        logger.warning("host_admin backup now-link actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/now-link")
+async def get_backup_now_link(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(backup_now_link_status(), identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.post("/backup/logo-dir-link")
+async def post_backup_logo_dir_link(
+    body: ConfirmBody,
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    _need_confirm(body, "Logo dizin zip ve GoFile linki")
+    try:
+        result = start_logo_dir_link_async()
+        logger.warning("host_admin logo dir zip link actor=%s", identity.get("sub"))
+        return _with_server(result, identity)
+    except HostAdminError as e:
+        _raise_host(e)
+        raise
+
+
+@router.get("/backup/logo-dir-link")
+async def get_backup_logo_dir_link(
+    identity: dict = Depends(require_host_admin),
+) -> dict[str, Any]:
+    try:
+        return _with_server(logo_dir_link_status(), identity)
     except HostAdminError as e:
         _raise_host(e)
         raise

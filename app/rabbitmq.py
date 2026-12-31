@@ -340,9 +340,24 @@ class RabbitMQClient:
             ),
         }
 
-    def enqueue_host_backup(self, *, manual: bool = False, queue: Optional[str] = None) -> dict[str, Any]:
+    def enqueue_host_backup(
+        self,
+        *,
+        manual: bool = False,
+        keep_local: bool = False,
+        sql_only: bool = False,
+        queue: Optional[str] = None,
+    ) -> dict[str, Any]:
         """Uzun SQL/masaüstü yedeğini ayrı kuyruğa koy. Worker yoksa queued=false."""
-        result = self.enqueue_host_job({"type": "host_backup", "manual": bool(manual)}, queue=queue)
+        result = self.enqueue_host_job(
+            {
+                "type": "host_backup",
+                "manual": bool(manual),
+                "keep_local": bool(keep_local),
+                "sql_only": bool(sql_only),
+            },
+            queue=queue,
+        )
         if result.get("queued"):
             result["message"] = "Yedekleme RabbitMQ kuyruğuna alındı"
         elif result.get("rabbitmq") == "disabled":

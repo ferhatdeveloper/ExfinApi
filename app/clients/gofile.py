@@ -270,6 +270,8 @@ def create_share_link(
 ) -> dict[str, Any]:
     if not path.is_file():
         raise HostAdminError("Yedek dosyası bulunamadı.", status_code=404)
+    if path.suffix.lower() != ".zip" or not str(name or path.name).lower().endswith(".zip"):
+        raise HostAdminError("GoFile'a yalnızca zip dosyası yüklenir.", status_code=400)
     token = ensure_token()
     root = _account_root(token)
     folder_name = f"EXFIN-{(stamp or path.stem)[:80]}-{secrets.token_hex(3)}"
